@@ -1,172 +1,182 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { createPortal } from "react-dom";
-import { AlertCircle, DollarSign, FileText, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Receipt } from "lucide-react";
+import Modal from "./ui/Modal";
+import { formatCurrencyInput, parseCurrencyInput } from "@/utils/formatters";
+import { getNowBRT } from "@/utils/dateBrt";
+
+const EXPENSE_CATEGORIES = ["Manutenção", "IPTU", "Condomínio", "Reforma", "Água / Luz", "Outros"];
 
 interface ExpenseModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onSave: (descricao: string, valor: number) => Promise<void>;
-    monthLabel: string;
+    onSave: (payload: {
+        descricao: string;
+        valor: number;
+        categoria: string;
+        mesRef: string; // YYYY-MM-01
+    }) => Promise<void>;
+    defaultMonthYm?: string; // YYYY-MM
+    propertyName?: string;
 }
 
 export default function ExpenseModal({
     isOpen,
     onClose,
     onSave,
-    monthLabel
+    defaultMonthYm,
+    propertyName,
 }: ExpenseModalProps) {
-    const [mounted, setMounted] = useState(false);
+    const fallbackYm = defaultMonthYm || getNowBRT().yearMonth;
     const [descricao, setDescricao] = useState("");
-    const [valor, setValor] = useState("");
-    const [loading, setLoading] = useState(false);
-
-    useEffect(() => {
-        setMounted(true);
-    }, []);
+    const [valorRaw, setValorRaw] = useState("");
+    const [categoria, setCategoria] = useState("Manutenção");
+    const [mesYm, setMesYm] = useState(fallbackYm);
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         if (isOpen) {
-            document.body.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = '';
+            setDescricao("");
+            setValorRaw("");
+            setCategoria("Manutenção");
+            setMesYm(defaultMonthYm || getNowBRT().yearMonth);
+            setError(null);
         }
-        return () => {
-            document.body.style.overflow = '';
-        };
-    }, [isOpen]);
-
-    if (!isOpen || !mounted) return null;
+    }, [isOpen, defaultMonthYm]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!descricao || !valor) return;
+        setError(null);
 
-        const numValor = parseFloat(valor.replace(',', '.'));
-        if (isNaN(numValor) || numValor <= 0) return;
+        const parsedValue = parseCurrencyInput(valorRaw);
+        if (!descricao.trim()) {
+            setError("Informe a descrição do gasto.");
+            return;
+        }
+        if (parsedValue <= 0) {
+            setError("Informe um valor maior que zero.");
+            return;
+        }
 
-        setLoading(true);
+        setSubmitting(true);
         try {
-            await onSave(descricao, numValor);
-            setDescricao("");
-            setValor("");
+            await onSave({
+                descricao: descricao.trim(),
+                valor: parsedValue,
+                categoria,
+                mesRef: `${mesYm.slice(0, 7)}-01`,
+            });
             onClose();
-        } catch (error) {
-            console.error(error);
+        } catch {
+            setError("Não foi possível salvar o gasto. Tente novamente.");
         } finally {
-            setLoading(false);
+            setSubmitting(false);
         }
     };
 
-    return createPortal(
-        <div style={{
-            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-            width: '100vw', height: '100dvh',
-            background: 'rgba(0, 0, 0, 0.8)', zIndex: 999999,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '12px 12px calc(12px + env(safe-area-inset-bottom, 0px))',
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
-            overflow: 'hidden'
-        }}>
-            <div className="modal-content" style={{
-                background: 'var(--color-bg)',
-                borderRadius: 'var(--radius-lg)',
-                width: '100%',
-                maxWidth: '400px',
-                padding: 'var(--space-lg)',
-                boxShadow: 'var(--shadow-lg)',
-                border: '1px solid var(--color-border)',
-                animation: 'modalSlideIn 0.3s ease-out'
-            }}>
-                <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-danger)' }}>
-                        <DollarSign size={24} />
-                        <h2 style={{ fontSize: '1.25rem', margin: 0 }}>Adicionar Gasto</h2>
-                    </div>
-                    <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
-                        <X size={20} />
+    return (
+        <Modal
+            isOpen={isOpen}
+            onClose={onClose}
+            title="Registrar Gasto do Imóvel"
+            subtitle={propertyName ? `Lançamento vinculado a ${propertyName}` : "Despesa descontada do lucro líquido do mês"}
+            size="sm"
+            disableBackdropClose={submitting}
+            footer={
+                <>
+                    <button type="button" onClick={onClose} className="btn btn-secondary" disabled={submitting}>
+                        Cancelar
                     </button>
-                </header>
+                    <button type="submit" form="expense-modal-form" className="btn btn-primary" disabled={submitting}>
+                        <Receipt size={15} />
+                        {submitting ? "Salvando..." : "Salvar Gasto"}
+                    </button>
+                </>
+            }
+        >
+            <form id="expense-modal-form" onSubmit={handleSubmit}>
+                {error && (
+                    <div
+                        className="card-subtle"
+                        style={{
+                            marginBottom: "1rem",
+                            background: "var(--danger-soft)",
+                            borderColor: "var(--danger-border)",
+                            color: "var(--danger)",
+                            fontSize: "0.84rem",
+                        }}
+                    >
+                        {error}
+                    </div>
+                )}
 
-                <p style={{ color: 'var(--color-text-secondary)', marginBottom: 'var(--space-md)', fontSize: '0.9rem' }}>
-                    Referente ao mês de <strong>{monthLabel}</strong>
-                </p>
+                <div className="form-group">
+                    <label htmlFor="exp-desc" className="label">
+                        Descrição *
+                    </label>
+                    <input
+                        id="exp-desc"
+                        type="text"
+                        required
+                        placeholder="Ex: Reparo hidráulico, pintura, IPTU..."
+                        value={descricao}
+                        onChange={(e) => setDescricao(e.target.value)}
+                        className="input"
+                    />
+                </div>
 
-                <form onSubmit={handleSubmit}>
-                    <div style={{ marginBottom: '16px' }}>
-                        <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: '500' }}>Descrição</label>
-                        <div style={{ position: 'relative' }}>
-                            <FileText size={18} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)' }} />
-                            <input
-                                type="text"
-                                value={descricao}
-                                onChange={e => setDescricao(e.target.value)}
-                                placeholder="Ex: Manutenção, Pintura..."
-                                required
-                                style={{
-                                    width: '100%', padding: '10px 10px 10px 36px',
-                                    borderRadius: '6px', border: '1px solid var(--color-border)',
-                                    background: 'var(--color-surface-1)', color: 'var(--color-text-primary)'
-                                }}
-                            />
-                        </div>
+                <div className="grid-2" style={{ gap: "0.75rem" }}>
+                    <div className="form-group">
+                        <label htmlFor="exp-valor" className="label">
+                            Valor (R$) *
+                        </label>
+                        <input
+                            id="exp-valor"
+                            type="text"
+                            inputMode="decimal"
+                            required
+                            placeholder="0,00"
+                            value={valorRaw}
+                            onChange={(e) => setValorRaw(formatCurrencyInput(e.target.value))}
+                            className="input mono"
+                        />
                     </div>
 
-                    <div style={{ marginBottom: '24px' }}>
-                        <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: '500' }}>Valor (R$)</label>
-                        <div style={{ position: 'relative' }}>
-                            <DollarSign size={18} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)' }} />
-                            <input
-                                type="number"
-                                step="0.01"
-                                inputMode="decimal"
-                                value={valor}
-                                onChange={e => setValor(e.target.value)}
-                                placeholder="0,00"
-                                required
-                                style={{
-                                    width: '100%', padding: '10px 10px 10px 36px',
-                                    borderRadius: '6px', border: '1px solid var(--color-border)',
-                                    background: 'var(--color-surface-1)', color: 'var(--color-text-primary)'
-                                }}
-                            />
-                        </div>
+                    <div className="form-group">
+                        <label htmlFor="exp-month" className="label">
+                            Competência *
+                        </label>
+                        <input
+                            id="exp-month"
+                            type="month"
+                            required
+                            value={mesYm}
+                            onChange={(e) => setMesYm(e.target.value)}
+                            className="input mono"
+                        />
                     </div>
+                </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                        <button
-                            type="button"
-                            className="btn"
-                            onClick={onClose}
-                            disabled={loading}
-                            style={{ background: 'var(--color-surface-2)', border: '1px solid var(--color-border)' }}
-                        >
-                            Cancelar
-                        </button>
-                        <button
-                            type="submit"
-                            className="btn"
-                            disabled={loading}
-                            style={{
-                                background: 'var(--color-danger)',
-                                color: 'white',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
-                            }}
-                        >
-                            {loading ? 'Salvando...' : 'Salvar Gasto'}
-                        </button>
-                    </div>
-                </form>
-            </div>
-            <style jsx>{`
-                @keyframes modalSlideIn {
-                    from { transform: translateY(20px); opacity: 0; }
-                    to { transform: translateY(0); opacity: 1; }
-                }
-            `}</style>
-        </div>,
-        document.body
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label htmlFor="exp-cat" className="label">
+                        Categoria
+                    </label>
+                    <select
+                        id="exp-cat"
+                        value={categoria}
+                        onChange={(e) => setCategoria(e.target.value)}
+                        className="select"
+                    >
+                        {EXPENSE_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                                {cat}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+            </form>
+        </Modal>
     );
 }

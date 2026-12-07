@@ -1,8 +1,4 @@
-
-// STRICT SUPABASE TYPES
-// Source of Truth: Supabase Schema
-
-export type Frequency = 'monthly' | 'yearly';
+// STRICT SUPABASE & DOMAIN TYPES
 
 export interface Imovel {
     id: string;
@@ -10,9 +6,11 @@ export interface Imovel {
     valor_aluguel: number;
     ativo: boolean;
     dia_pagamento: number; // Day of month (1-31)
-    endereco?: string;
-    telefone?: string;
-    cliente_nome?: string;
+    endereco?: string | null;
+    telefone?: string | null;
+    cliente_nome?: string | null;
+    data_inicio_contrato?: string | null; // YYYY-MM-DD
+    observacoes?: string | null;
     created_at?: string;
     user_id?: string;
 }
@@ -34,8 +32,7 @@ export interface ImovelGasto {
     mes_ref: string; // YYYY-MM-01 (Strict Date)
     descricao: string;
     valor: number;
-    // Optional category if used in UI, but DB core is minimal
-    categoria?: string;
+    categoria?: string | null;
     created_at?: string;
     user_id?: string;
 }
@@ -51,15 +48,15 @@ export interface Emprestimo {
     data_fim: string;    // YYYY-MM-DD
     status: 'ativo' | 'pago';
     data_pagamento?: string | null; // ISO Timestamp
-    telefone?: string;
+    telefone?: string | null;
     created_at?: string;
     user_id?: string;
     cobranca_mensal?: boolean;
     tipo?: 'comum' | 'cartao';
-    cartao_senha?: string;
-    cartao_valor_retirada?: number;
-    cartao_final_nis?: number;
-    cartao_quantidade_meses?: number;
+    cartao_senha?: string | null;
+    cartao_valor_retirada?: number | null;
+    cartao_final_nis?: number | null;
+    cartao_quantidade_meses?: number | null;
     numero_cheque?: string | null;
     observacoes?: string | null;
 }
@@ -69,8 +66,80 @@ export interface EmprestimoMes {
     emprestimo_id: string;
     user_id: string;
     mes_referencia: string; // YYYY-MM
+    data_vencimento?: string | null; // YYYY-MM-DD (optional in legacy rows)
     valor_juros: number;
     pago: boolean;
     pago_em?: string | null;
     created_at?: string;
+}
+
+export interface CronLog {
+    id: string;
+    executed_at: string;
+    status: 'ok' | 'error' | string;
+    source?: string | null;
+    type?: string | null;
+    message?: string | null;
+    created_at?: string;
+}
+
+export interface CapitalSummarySnapshot {
+    reference_date: string;
+    cdi_annual_rate: number;
+    cdi_source: string;
+    total_principal: number;
+    total_gross_balance: number;
+    total_net_balance: number;
+    total_daily_yield_net: number;
+    total_accumulated_yield_net: number;
+    total_monthly_yield_net: number;
+    total_iof_provisioned: number;
+    total_ir_provisioned: number;
+    banks: CapitalBankSummary[];
+    lots: CapitalLotSummary[];
+}
+
+export interface CapitalBankSummary {
+    id: string;
+    name: string;
+    brand_color?: string;
+    principal: number;
+    gross_balance: number;
+    net_balance: number;
+    daily_yield_net: number;
+    lot_count: number;
+}
+
+export interface CapitalLotSummary {
+    lot_id: string;
+    bank_id: string;
+    bank_name: string;
+    bank_color: string;
+    product_id: string;
+    product_name: string;
+    product_rule_version_id: string;
+    cdi_multiplier_pct: number;
+    tier_cap_limit?: number | null;
+    excess_cdi_multiplier_pct?: number | null;
+    tax_regime: 'STANDARD' | 'NO_IOF' | 'EXEMPT';
+    deposit_date: string;
+    initial_principal: number;
+    effective_principal: number;
+    current_balance: number;
+    status: string;
+    notes?: string | null;
+    calendar_days: number;
+    business_days: number;
+    gross_balance: number;
+    total_gross_yield: number;
+    iof_rate_pct: number;
+    iof_amount: number;
+    ir_rate_pct: number;
+    ir_amount: number;
+    net_balance: number;
+    total_net_yield: number;
+    daily_yield_gross: number;
+    daily_yield_net: number;
+    iof_exempt: boolean;
+    days_until_iof_free: number;
 }

@@ -1,21 +1,47 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "https://qyqirvgcrdoeoxhyngbh.supabase.co";
-const SUPABASE_SERVICE_ROLE_KEY = 
-    process.env.SUPABASE_SERVICE_ROLE_KEY || 
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 
-    "placeholder";
+let cachedAdmin: SupabaseClient | null = null;
 
-if (!SUPABASE_URL || SUPABASE_SERVICE_ROLE_KEY === "placeholder") {
-    if (process.env.NODE_ENV === 'production' && typeof window === 'undefined') {
-        console.warn("WARNING: Supabase Admin Keys missing. Server-side operations will fail.");
+function resolveAdminClient(): SupabaseClient {
+    if (cachedAdmin) return cachedAdmin;
+
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    if (!url || !serviceRoleKey) {
+        throw new Error(
+            'Configuração Supabase Admin ausente: defina NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no servidor.'
+        );
     }
+
+    cachedAdmin = createClient(url, serviceRoleKey, {
+        auth: {
+            autoRefreshToken: false,
+            persistSession: false,
+        },
+    });
+
+    return cachedAdmin;
 }
 
-// Admin instance (Service Role)
-export const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-    auth: {
-        autoRefreshToken: false,
-        persistSession: false
-    }
+/**
+ * Instância administrativa (Service Role) inicializada de forma lazy apenas no servidor.
+ * Nunca faz fallback para ANON_KEY e não contém URLs hardcoded.
+ */
+export const supabaseAdmin: SupabaseClient = new Proxy({} as SupabaseClient, {
+    get(_target, prop, receiver) {
+        if (typeof window !== 'undefined') {
+            throw new Error('supabaseAdmin não pode ser acessado no cliente.');
+        }
+        const client = resolveAdminClient();
+        const value = Reflect.get(client, prop, receiver);
+        return typeof value === 'function' ? value.bind(client) : value;
+    },
 });
+
+export function isSupabaseAdminConfigured(): boolean {
+    return Boolean(
+        (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL) &&
+        process.env.SUPABASE_SERVICE_ROLE_KEY
+    );
+}

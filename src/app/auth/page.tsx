@@ -1,179 +1,272 @@
 "use client";
 
-import { useState } from "react";
+import React, { useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
-import { useRouter } from "next/navigation";
-import { Lock, Mail, ArrowRight, CheckCircle, Loader2 } from "lucide-react";
-import { useToast } from "@/components/ToastProvider";
+import { ShieldCheck, Lock, Mail, Eye, EyeOff, ArrowRight, KeyRound } from "lucide-react";
 
 export default function AuthPage() {
+    const [mode, setMode] = useState<"login" | "recovery">("login");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [isSignUp, setIsSignUp] = useState(false); // Toggle between Login/Register
-    const router = useRouter();
-    const { showToast } = useToast();
+    const [error, setError] = useState<string | null>(null);
+    const [message, setMessage] = useState<string | null>(null);
 
-    const handleAuth = async (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
+        setError(null);
+        setMessage(null);
 
         try {
-            if (isSignUp) {
-                const { error } = await supabase.auth.signUp({
-                    email,
-                    password,
+            if (mode === "recovery") {
+                const { error: recErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+                    redirectTo: typeof window !== "undefined" ? `${window.location.origin}/auth` : undefined,
                 });
-                if (error) throw error;
-                showToast("Conta criada! Verifique seu email.", "success");
-            } else {
-                const { error } = await supabase.auth.signInWithPassword({
-                    email,
-                    password,
-                });
-                if (error) throw error;
-                showToast("Login realizado com sucesso!", "success");
-                router.push("/");
+                if (recErr) throw recErr;
+                setMessage("Link de recuperação enviado para seu e-mail, caso a conta exista.");
+                return;
             }
-        } catch (error) {
-            showToast((error as { message?: string }).message || "Erro na autenticação", "error");
+
+            const { error: signInErr } = await supabase.auth.signInWithPassword({
+                email: email.trim(),
+                password,
+            });
+            if (signInErr) throw signInErr;
+            // O AuthContext redireciona automaticamente para "/" após atualizar a sessão
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "Falha na autenticação.";
+            if (/Invalid login credentials/i.test(msg)) {
+                setError("E-mail ou senha incorretos.");
+            } else {
+                setError(msg);
+            }
         } finally {
             setLoading(false);
         }
     };
 
     return (
-        <div style={{
-            minHeight: '100vh',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: '24px',
-            background: '#F7F8FA'
-        }}>
-            <div className="card" style={{
-                width: '100%',
-                maxWidth: '420px',
-                padding: '40px',
-                boxShadow: '0 4px 20px rgba(0, 0, 0, 0.05)',
-                border: '1px solid #E5E7EB',
-                background: '#FFFFFF',
-                borderRadius: '16px'
-            }}>
-                {/* Header */}
-                <div style={{ textAlign: 'center', marginBottom: '32px' }}>
-                    <div style={{
-                        width: '64px', height: '64px', background: '#2563EB', borderRadius: '16px',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px',
-                        boxShadow: '0 10px 15px -3px rgba(37, 99, 235, 0.2)'
-                    }}>
-                        <Lock color="white" size={32} />
-                    </div>
-                    <h1 style={{ fontSize: '1.75rem', fontWeight: '800', color: '#1F2937', letterSpacing: '-0.025em' }}>
-                        {isSignUp ? "Criar Conta" : "Bem-vindo"}
-                    </h1>
-                    <p style={{ color: '#6B7280', fontSize: '1rem', marginTop: '8px' }}>
-                        {isSignUp ? "Registre-se para começar" : "Gerencie seu patrimônio com facilidade"}
-                    </p>
-                </div>
-
-                {/* Form */}
-                <form onSubmit={handleAuth}>
-                    <div className="form-group" style={{ marginBottom: '20px' }}>
-                        <label className="label" style={{ display: 'flex', gap: '8px', alignItems: 'center', color: '#4B5563', fontWeight: '600', marginBottom: '8px' }}>
-                            <Mail size={16} color="#6B7280" /> Email
-                        </label>
-                        <input
-                            type="email"
-                            className="input"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            required
-                            placeholder="seu@email.com"
-                            style={{
-                                padding: '12px 16px',
-                                background: '#F9FAFB',
-                                border: '1px solid #D1D5DB',
-                                borderRadius: '10px',
-                                fontSize: '1rem',
-                                color: '#1F2937'
-                            }}
-                        />
-                    </div>
-
-                    <div className="form-group" style={{ marginBottom: '28px' }}>
-                        <label className="label" style={{ display: 'flex', gap: '8px', alignItems: 'center', color: '#4B5563', fontWeight: '600', marginBottom: '8px' }}>
-                            <Lock size={16} color="#6B7280" /> Senha
-                        </label>
-                        <input
-                            type="password"
-                            className="input"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                            placeholder="••••••"
-                            minLength={6}
-                            style={{
-                                padding: '12px 16px',
-                                background: '#F9FAFB',
-                                border: '1px solid #D1D5DB',
-                                borderRadius: '10px',
-                                fontSize: '1rem',
-                                color: '#1F2937'
-                            }}
-                        />
-                    </div>
-
-                    <button
-                        type="submit"
-                        className="btn btn-full"
-                        disabled={loading}
+        <div
+            style={{
+                minHeight: "100vh",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "1.5rem",
+                background:
+                    "radial-gradient(ellipse 70% 50% at 50% 0%, rgba(99, 102, 241, 0.16), transparent 65%), var(--bg-canvas)",
+            }}
+        >
+            <div style={{ width: "100%", maxWidth: 420 }}>
+                <div style={{ textAlign: "center", marginBottom: "1.75rem" }}>
+                    <div
                         style={{
-                            height: '52px',
-                            fontSize: '1rem',
-                            fontWeight: '700',
-                            justifyContent: 'center',
-                            background: '#2563EB',
-                            color: 'white',
-                            borderRadius: '10px',
-                            transition: 'all 0.2s ease',
-                            border: 'none',
-                            cursor: loading ? 'not-allowed' : 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px'
+                            width: 56,
+                            height: 56,
+                            margin: "0 auto 1rem",
+                            borderRadius: "1rem",
+                            background: "linear-gradient(135deg, #6366f1 0%, #34d399 100%)",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            color: "#090b10",
+                            boxShadow: "0 14px 32px -8px rgba(99, 102, 241, 0.55)",
                         }}
                     >
-                        {loading ? <Loader2 className="spin-anim" /> : (
-                            <>
-                                {isSignUp ? "Registrar" : "Entrar"} <ArrowRight size={18} />
-                            </>
-                        )}
-                    </button>
-                </form>
-
-                {/* Footer / Toggle */}
-                <div style={{ textAlign: 'center', marginTop: '28px', paddingTop: '20px', borderTop: '1px solid #F3F4F6' }}>
-                    <p style={{ fontSize: '0.9rem', color: '#6B7280' }}>
-                        {isSignUp ? "Já tem uma conta?" : "Não tem conta?"}
-                        <button
-                            onClick={() => setIsSignUp(!isSignUp)}
-                            style={{
-                                background: 'none', border: 'none', color: '#2563EB',
-                                fontWeight: '700', cursor: 'pointer', marginLeft: '6px'
-                            }}
-                        >
-                            {isSignUp ? "Fazer Login" : "Criar agora"}
-                        </button>
+                        <ShieldCheck size={28} strokeWidth={2.4} />
+                    </div>
+                    <div className="page-eyebrow" style={{ justifyContent: "center" }}>
+                        Obsidian Private Vault
+                    </div>
+                    <h1 style={{ fontSize: "1.65rem", marginTop: "0.2rem" }}>Gestão Patrimonial</h1>
+                    <p style={{ fontSize: "0.88rem", marginTop: "0.35rem" }}>
+                        {mode === "login"
+                            ? "Acesso restrito ao painel consolidado de ativos."
+                            : "Informe seu e-mail para receber o link de redefinição."}
                     </p>
                 </div>
-            </div>
 
-            {/* Safe badge */}
-            <div style={{ marginTop: '32px', display: 'flex', gap: '8px', alignItems: 'center', opacity: 0.8 }}>
-                <CheckCircle size={14} color="#10B981" />
-                <span style={{ fontSize: '0.85rem', fontWeight: '600', color: '#6B7280' }}>Ambiente Criptografado e Seguro</span>
+                <div
+                    className="card"
+                    style={{
+                        padding: "1.75rem",
+                        background: "rgba(17, 20, 29, 0.92)",
+                        backdropFilter: "blur(18px)",
+                        boxShadow: "var(--shadow-lg), inset 0 1px 0 rgba(255,255,255,0.07)",
+                    }}
+                >
+                    {error && (
+                        <div
+                            role="alert"
+                            className="card-subtle"
+                            style={{
+                                marginBottom: "1rem",
+                                padding: "0.75rem 0.9rem",
+                                background: "var(--danger-soft)",
+                                borderColor: "var(--danger-border)",
+                                color: "var(--danger)",
+                                fontSize: "0.84rem",
+                                fontWeight: 500,
+                            }}
+                        >
+                            {error}
+                        </div>
+                    )}
+
+                    {message && (
+                        <div
+                            role="status"
+                            className="card-subtle"
+                            style={{
+                                marginBottom: "1rem",
+                                padding: "0.75rem 0.9rem",
+                                background: "var(--success-soft)",
+                                borderColor: "var(--success-border)",
+                                color: "var(--success)",
+                                fontSize: "0.84rem",
+                                fontWeight: 500,
+                            }}
+                        >
+                            {message}
+                        </div>
+                    )}
+
+                    <form onSubmit={handleSubmit}>
+                        <div className="form-group">
+                            <label htmlFor="auth-email" className="label">
+                                E-mail
+                            </label>
+                            <div style={{ position: "relative" }}>
+                                <Mail
+                                    size={16}
+                                    style={{
+                                        position: "absolute",
+                                        left: "0.9rem",
+                                        top: "50%",
+                                        transform: "translateY(-50%)",
+                                        color: "var(--text-muted)",
+                                    }}
+                                />
+                                <input
+                                    id="auth-email"
+                                    type="email"
+                                    required
+                                    autoComplete="email"
+                                    placeholder="voce@exemplo.com"
+                                    value={email}
+                                    onChange={(e) => setEmail(e.target.value)}
+                                    className="input"
+                                    style={{ paddingLeft: "2.5rem" }}
+                                />
+                            </div>
+                        </div>
+
+                        {mode === "login" && (
+                            <div className="form-group">
+                                <label htmlFor="auth-password" className="label">
+                                    Senha
+                                </label>
+                                <div style={{ position: "relative" }}>
+                                    <Lock
+                                        size={16}
+                                        style={{
+                                            position: "absolute",
+                                            left: "0.9rem",
+                                            top: "50%",
+                                            transform: "translateY(-50%)",
+                                            color: "var(--text-muted)",
+                                        }}
+                                    />
+                                    <input
+                                        id="auth-password"
+                                        type={showPassword ? "text" : "password"}
+                                        required
+                                        minLength={6}
+                                        autoComplete="current-password"
+                                        placeholder="••••••••"
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
+                                        className="input"
+                                        style={{ paddingLeft: "2.5rem", paddingRight: "2.75rem" }}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPassword((prev) => !prev)}
+                                        aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                                        style={{
+                                            position: "absolute",
+                                            right: "0.65rem",
+                                            top: "50%",
+                                            transform: "translateY(-50%)",
+                                            color: "var(--text-muted)",
+                                            cursor: "pointer",
+                                            padding: "0.25rem",
+                                            display: "flex",
+                                        }}
+                                    >
+                                        {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        <button
+                            type="submit"
+                            className="btn btn-primary btn-lg btn-full"
+                            disabled={loading}
+                            style={{ marginTop: "0.5rem" }}
+                        >
+                            {loading ? (
+                                "Autenticando..."
+                            ) : mode === "login" ? (
+                                <>
+                                    Entrar no Painel
+                                    <ArrowRight size={17} />
+                                </>
+                            ) : (
+                                <>
+                                    <KeyRound size={16} />
+                                    Enviar Link de Recuperação
+                                </>
+                            )}
+                        </button>
+                    </form>
+
+                    <div
+                        style={{
+                            marginTop: "1.25rem",
+                            paddingTop: "1rem",
+                            borderTop: "1px solid var(--border-subtle)",
+                            display: "flex",
+                            justifyContent: "center",
+                        }}
+                    >
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setMode(mode === "login" ? "recovery" : "login");
+                                setError(null);
+                                setMessage(null);
+                            }}
+                            className="btn btn-ghost btn-sm"
+                        >
+                            {mode === "login" ? "Esqueci minha senha" : "Voltar para o login"}
+                        </button>
+                    </div>
+                </div>
+
+                <p
+                    style={{
+                        textAlign: "center",
+                        fontSize: "0.74rem",
+                        color: "var(--text-muted)",
+                        marginTop: "1.25rem",
+                    }}
+                >
+                    Ambiente privado protegido por autenticação JWT e RLS.
+                </p>
             </div>
         </div>
     );

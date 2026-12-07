@@ -1,36 +1,50 @@
 import { RoundingMode } from "./types";
 
 /**
- * High-precision rounding engine implementing Banker's Rounding (HALF_EVEN), FLOOR and CEIL.
+ * Motor de arredondamento financeiro sem deriva IEEE-754 e com suporte correto a negativos.
  */
 export class RoundingEngine {
-    /**
-     * Rounds a numeric value to specified decimal places using specified mode.
-     */
     public static round(value: number, decimals: number = 2, mode: RoundingMode = 'HALF_EVEN'): number {
-        if (isNaN(value)) return 0;
+        if (!Number.isFinite(value) || value === 0) return 0;
+
+        const sign = value < 0 ? -1 : 1;
+        const abs = Math.abs(value);
         const factor = Math.pow(10, decimals);
-        const scaled = value * factor;
 
-        if (mode === 'FLOOR') {
-            return Math.floor(scaled) / factor;
+        // Shift decimal usando exponencial para evitar erros como 1.005 * 100 = 100.49999999999999
+        const shifted = Number(`${abs}e${decimals}`);
+
+        let roundedInt: number;
+        switch (mode) {
+            case 'FLOOR':
+                roundedInt = Math.floor(shifted + 1e-12);
+                break;
+            case 'CEIL':
+                roundedInt = Math.ceil(shifted - 1e-12);
+                break;
+            case 'HALF_EVEN':
+            default: {
+                const floorVal = Math.floor(shifted);
+                const diff = shifted - floorVal;
+                const eps = 1e-10;
+                if (Math.abs(diff - 0.5) < eps) {
+                    roundedInt = floorVal % 2 === 0 ? floorVal : floorVal + 1;
+                } else {
+                    roundedInt = Math.round(shifted);
+                }
+                break;
+            }
         }
 
-        if (mode === 'CEIL') {
-            return Math.ceil(scaled) / factor;
-        }
+        const result = roundedInt / factor;
+        return result === 0 ? 0 : sign * Number(result.toFixed(decimals));
+    }
 
-        // HALF_EVEN (Banker's Rounding)
-        const floor = Math.floor(scaled);
-        const diff = scaled - floor;
+    public static toCents(value: number): number {
+        return Math.round(this.round(value, 2) * 100);
+    }
 
-        if (diff > 0.5) {
-            return Math.ceil(scaled) / factor;
-        } else if (diff < 0.5) {
-            return floor / factor;
-        } else {
-            // Exactly .5 -> Round to nearest even integer
-            return (floor % 2 === 0 ? floor : floor + 1) / factor;
-        }
+    public static fromCents(cents: number): number {
+        return Number((cents / 100).toFixed(2));
     }
 }

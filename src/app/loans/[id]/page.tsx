@@ -1,345 +1,574 @@
 "use client";
 
-import { useState, use } from "react";
-import { ChevronLeft, AlertTriangle, UserX, CheckCircle, Clock, Eye, EyeOff } from "lucide-react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import {
+    ArrowLeft,
+    Banknote,
+    Edit3,
+    Trash2,
+    CheckCircle2,
+    RotateCcw,
+    Phone,
+    ExternalLink,
+    Eye,
+    EyeOff,
+    CreditCard,
+    FileCheck,
+} from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { useRouter } from "next/navigation";
+import ConfirmationModal from "@/components/ConfirmationModal";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
-import { calcularVencimentoParcela } from "@/utils/loanHelpers";
+import {
+    formatDateBR,
+    formatLocalDateISO,
+    formatMonthYearBR,
+    getTodayBRT,
+} from "@/utils/dateBrt";
+import { formatBRL, getWhatsAppUrl } from "@/utils/formatters";
+import { calcularVencimentoParcela, getLoanStatusSummary } from "@/utils/loanEngine";
+import type { EmprestimoMes } from "@/types";
 
-export default function LoanDetailsPage({ params }: { params: Promise<{ id: string }> }) {
-    const resolvedParams = use(params);
-    const { id } = resolvedParams;
-    const { emprestimos, deletarEmprestimo, emprestimosMeses, pagarParcelaJuros, nisCalendar } = useApp();
+export default function LoanDetailPage() {
+    const params = useParams();
     const router = useRouter();
-    const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-    const [showPassword, setShowPassword] = useState(false);
-    const emprestimo = emprestimos.find((l) => l.id === id) || null;
+    const id = String(params?.id || "");
 
-    if (!emprestimo) return <div className="container" style={{ padding: 'var(--space-xl)', textAlign: 'center' }}>Carregando...</div>;
+    const {
+        emprestimos,
+        emprestimosMeses,
+        nisCalendar,
+        loading,
+        hideValues,
+        marcarEmprestimoPago,
+        desfazerPagamentoEmprestimo,
+        deletarEmprestimo,
+        pagarParcelaJuros,
+        desfazerParcelaJuros,
+    } = useApp();
 
-    const isPaid = emprestimo.status === 'pago';
+    const todayStr = getTodayBRT();
+    const [showPass, setShowPass] = useState(false);
+    const [parcelTab, setParcelTab] = useState<"pendentes" | "pagas">("pendentes");
+    const [finishOpen, setFinishOpen] = useState(false);
+    const [reopenOpen, setReopenOpen] = useState(false);
+    const [deleteOpen, setDeleteOpen] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    const [payingParcelId, setPayingParcelId] = useState<string | null>(null);
+    const [undoParcelTarget, setUndoParcelTarget] = useState<EmprestimoMes | null>(null);
+    const [suggestFinishOpen, setSuggestFinishOpen] = useState(false);
 
-    // Stats
-    const stats = {
-        daysTotal: emprestimo.dias_contratados,
-        displayDuration: `${emprestimo.dias_contratados} dias`,
-        totalReceivable: emprestimo.valor_emprestado + emprestimo.juros_total_contratado,
-        interestOnly: emprestimo.juros_total_contratado,
-        // Overdue check
-        isOverdue: false
-    };
+    const emp = emprestimos.find((e) => e.id === id);
 
-    if (!isPaid) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const due = new Date(emprestimo.data_fim + 'T12:00:00');
-        due.setHours(0, 0, 0, 0);
-        stats.isOverdue = today > due;
+    const summary = useMemo(() => {
+        if (!emp) return null;
+        return getLoanStatusSummary(emp, emprestimosMeses, nisCalendar, todayStr);
+    }, [emp, emprestimosMeses, nisCalendar, todayStr]);
+
+    const parcelas = useMemo(() => {
+        if (!emp) return [];
+        return emprestimosMeses
+            .filter((m) => m.emprestimo_id === emp.id)
+            .map((m) => {
+                const dueObj = calcularVencimentoParcela(emp, m.mes_referencia, nisCalendar, m.data_vencimento);
+                const dueDateStr = formatLocalDateISO(dueObj);
+                const isOverdue = !m.pago && dueDateStr < todayStr;
+                const isToday = !m.pago && dueDateStr === todayStr;
+                return { ...m, dueDateStr, isOverdue, isToday };
+            })
+            .sort((a, b) => a.dueDateStr.localeCompare(b.dueDateStr));
+    }, [emp, emprestimosMeses, nisCalendar, todayStr]);
+
+    if (loading) {
+        return (
+            <div className="page-shell">
+                <div className="skeleton" style={{ height: 48, width: 260, marginBottom: 20 }} />
+                <div className="skeleton" style={{ height: 220 }} />
+            </div>
+        );
     }
 
-    const startDateStr = new Date(emprestimo.data_inicio + 'T12:00:00').toLocaleDateString('pt-BR');
-    const dueDateStr = new Date(emprestimo.data_fim + 'T12:00:00').toLocaleDateString('pt-BR');
-    const paymentDateStr = emprestimo.data_pagamento ? new Date(emprestimo.data_pagamento).toLocaleDateString('pt-BR') : '-';
+    if (!emp || !summary) {
+        return (
+            <div className="page-shell page-shell-narrow">
+                <div className="empty-state">
+                    <div className="empty-state-icon">
+                        <Banknote size={22} />
+                    </div>
+                    <div style={{ fontWeight: 700 }}>Empréstimo não encontrado</div>
+                    <Link href="/loans" className="btn btn-primary btn-sm" style={{ marginTop: "0.5rem" }}>
+                        <ArrowLeft size={15} /> Voltar para Empréstimos
+                    </Link>
+                </div>
+            </div>
+        );
+    }
+
+    const isCartao = emp.tipo === "cartao";
+    const pendingParcels = parcelas.filter((p) => !p.pago);
+    const paidParcels = parcelas.filter((p) => p.pago);
+    const whatsappUrl = getWhatsAppUrl(
+        emp.telefone,
+        `Olá ${emp.cliente_nome}, tudo bem? Referente ao nosso contrato.`
+    );
+
+    const handlePayParcel = async (parcelaId: string) => {
+        setPayingParcelId(parcelaId);
+        try {
+            await pagarParcelaJuros(parcelaId);
+            // Se era a última parcela pendente de um Cartão, sugere finalizar o contrato
+            if (isCartao && pendingParcels.length === 1 && !summary.isPaid) {
+                setSuggestFinishOpen(true);
+            }
+        } finally {
+            setPayingParcelId(null);
+        }
+    };
+
+    const progressPct =
+        summary.totalContractAmount > 0
+            ? Math.min(100, Math.round((summary.paidAmount / summary.totalContractAmount) * 100))
+            : 0;
 
     return (
-        <div className="container">
-            <header style={{ display: 'flex', alignItems: 'center', marginBottom: 'var(--space-lg)', gap: 'var(--space-sm)' }}>
-                <Link href="/loans" style={{ padding: '8px', marginLeft: '-8px' }}>
-                    <ChevronLeft size={24} />
-                </Link>
+        <div className="page-shell">
+            {/* Header com TODAS as ações */}
+            <header className="page-header">
                 <div>
-                    <h1 style={{ marginTop: '-4px' }}>Detalhes do Empréstimo</h1>
+                    <Link
+                        href="/loans"
+                        style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "0.35rem",
+                            fontSize: "0.8rem",
+                            color: "var(--text-secondary)",
+                            marginBottom: "0.4rem",
+                        }}
+                    >
+                        <ArrowLeft size={14} /> Voltar para Empréstimos
+                    </Link>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+                        <h1>{emp.cliente_nome}</h1>
+                        <span
+                            className={`badge ${
+                                summary.isPaid
+                                    ? "badge-success"
+                                    : summary.isOverdue
+                                        ? "badge-danger"
+                                        : "badge-accent"
+                            }`}
+                        >
+                            {summary.isPaid ? "Quitado" : summary.isOverdue ? "Vencido" : "Em Dia"}
+                        </span>
+                        <span className={`badge ${isCartao ? "badge-violet" : "badge-neutral"}`}>
+                            {isCartao ? `Cartão · NIS ${emp.cartao_final_nis}` : emp.cobranca_mensal ? "Juros Mensais" : "Pagamento Único"}
+                        </span>
+                    </div>
+                    <p className="page-subtitle">
+                        Taxa: <span className="mono text-primary">{Number(emp.juros_mensal).toFixed(2).replace(".", ",")}% a.m.</span> ·{" "}
+                        {emp.dias_contratados} dias contratados
+                    </p>
+                </div>
+
+                <div className="header-actions">
+                    {whatsappUrl && (
+                        <a href={whatsappUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                            <Phone size={14} /> WhatsApp <ExternalLink size={12} />
+                        </a>
+                    )}
+                    {!summary.isPaid ? (
+                        <>
+                            <Link href={`/loans/${emp.id}/edit`} className="btn btn-secondary btn-sm">
+                                <Edit3 size={14} /> Editar
+                            </Link>
+                            <button type="button" onClick={() => setFinishOpen(true)} className="btn btn-success btn-sm">
+                                <CheckCircle2 size={14} /> Quitar Contrato
+                            </button>
+                        </>
+                    ) : (
+                        <button type="button" onClick={() => setReopenOpen(true)} className="btn btn-secondary btn-sm">
+                            <RotateCcw size={14} /> Reabrir Contrato
+                        </button>
+                    )}
+                    <button type="button" onClick={() => setDeleteOpen(true)} className="btn btn-danger-outline btn-sm">
+                        <Trash2 size={14} /> Apagar
+                    </button>
                 </div>
             </header>
 
-            <div className="card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-md)' }}>
-                    <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                            <h2 style={{ fontSize: '1.25rem', margin: 0 }}>
-                                {emprestimo.cliente_nome}
-                            </h2>
-                            {emprestimo.tipo === 'cartao' && (
-                                <span style={{ fontSize: '0.7rem', background: 'linear-gradient(135deg, #6366f1, #4f46e5)', color: 'white', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
-                                    CARTÃO
-                                </span>
-                            )}
-                        </div>
-                        {emprestimo.numero_cheque && (
-                            <div style={{ fontSize: '0.85rem', color: 'var(--color-primary)', fontWeight: '600', marginTop: '2px' }}>
-                                📝 Cheque Nº {emprestimo.numero_cheque}
-                            </div>
-                        )}
-                        {emprestimo.observacoes && (
-                            <div style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                                💬 {emprestimo.observacoes}
-                            </div>
-                        )}
-                        <p style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>Criado em {startDateStr}</p>
+            {/* KPIs Financeiros Reais */}
+            <section className="grid-kpi">
+                <div className="kpi-card">
+                    <span className="kpi-label">Valor Emprestado</span>
+                    <span className="kpi-value">{formatBRL(Number(emp.valor_emprestado), { hide: hideValues })}</span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Lucro Contratado</span>
+                    <span className={`kpi-value ${summary.profitAmount < 0 ? "text-danger" : "text-success"}`}>
+                        {formatBRL(summary.profitAmount, { hide: hideValues, showSign: true })}
+                    </span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Já Recebido</span>
+                    <span className="kpi-value text-info">{formatBRL(summary.paidAmount, { hide: hideValues })}</span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Saldo Restante</span>
+                    <span className="kpi-value text-warning">{formatBRL(summary.remainingAmount, { hide: hideValues })}</span>
+                </div>
+            </section>
+
+            {/* Barra de Progresso + Timeline */}
+            <section className="card" style={{ marginBottom: "1.25rem", display: "flex", flexDirection: "column", gap: "1rem" }}>
+                <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", marginBottom: "0.45rem" }}>
+                        <span className="text-secondary">
+                            Amortização / Progresso do Contrato ({formatBRL(summary.paidAmount, { hide: hideValues })} de{" "}
+                            {formatBRL(summary.totalContractAmount, { hide: hideValues })})
+                        </span>
+                        <span className="mono text-primary" style={{ fontWeight: 700 }}>
+                            {progressPct}%
+                        </span>
                     </div>
-                    <div>
-                        {isPaid ? (
-                            <div style={{ textAlign: 'right' }}>
-                                <span style={{ fontSize: '0.8rem', background: 'var(--color-success)', color: 'white', padding: '4px 8px', borderRadius: '4px', display: 'flex', alignItems: 'center', gap: '4px', justifyContent: 'flex-end' }}>
-                                    <CheckCircle size={12} /> ENCERRADO
-                                </span>
-                                <div style={{ fontSize: '0.7rem', color: 'var(--color-success)', marginTop: '4px' }}>
-                                    Em {paymentDateStr}
-                                </div>
-                            </div>
-                        ) : stats.isOverdue ? (
-                            <span style={{ fontSize: '0.8rem', background: 'var(--color-danger)', color: 'white', padding: '4px 8px', borderRadius: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                <AlertTriangle size={14} /> VENCIDO
-                            </span>
-                        ) : (
-                            <span style={{ fontSize: '0.8rem', background: 'var(--color-primary)', color: 'white', padding: '4px 8px', borderRadius: '4px' }}>ATIVO</span>
-                        )}
+                    <div className="progress-bar" style={{ height: 8 }}>
+                        <div className="progress-fill" style={{ width: `${progressPct}%` }} />
                     </div>
                 </div>
 
-                {/* Timeline */}
-                <div style={{ margin: 'var(--space-lg) 0', padding: '10px 0', borderTop: '1px dashed var(--color-border)', borderBottom: '1px dashed var(--color-border)' }}>
-                    <h3 style={{ fontSize: '0.8rem', color: 'var(--color-text-tertiary)', marginBottom: '10px', textTransform: 'uppercase', letterSpacing: '1px' }}>Linha do Tempo</h3>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative', fontSize: '0.8rem' }}>
-                        {/* Line */}
-                        <div style={{ position: 'absolute', top: '12px', left: '10px', right: '10px', height: '2px', background: 'var(--color-border)', zIndex: 0 }}></div>
-
-                        {/* Start Node */}
-                        <div style={{ zIndex: 1, textAlign: 'center', background: 'var(--color-bg)', padding: '0 5px' }}>
-                            <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--color-surface-2)', border: '2px solid var(--color-text-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 4px' }}>
-                                <Clock size={12} color="var(--color-text-tertiary)" />
+                {/* Timeline horizontal limpa */}
+                <div
+                    style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                        gap: "0.75rem",
+                    }}
+                >
+                    <div className="card-subtle">
+                        <div className="kpi-label">Início</div>
+                        <div className="mono" style={{ fontWeight: 700, marginTop: "0.2rem" }}>
+                            {formatDateBR(emp.data_inicio)}
+                        </div>
+                    </div>
+                    <div className="card-subtle">
+                        <div className="kpi-label">Vencimento Final</div>
+                        <div
+                            className={`mono ${summary.isOverdue ? "text-danger" : "text-primary"}`}
+                            style={{ fontWeight: 700, marginTop: "0.2rem" }}
+                        >
+                            {formatDateBR(emp.data_fim)}
+                        </div>
+                    </div>
+                    {emp.data_pagamento && (
+                        <div className="card-subtle" style={{ borderColor: "var(--success-border)" }}>
+                            <div className="kpi-label">Quitado Em</div>
+                            <div className="mono text-success" style={{ fontWeight: 700, marginTop: "0.2rem" }}>
+                                {formatDateBR(emp.data_pagamento)}
                             </div>
-                            <span style={{ fontWeight: 600 }}>Início</span>
-                            <div style={{ fontSize: '0.7rem', color: 'var(--color-text-active)' }}>{startDateStr}</div>
+                        </div>
+                    )}
+                    {emp.telefone && (
+                        <div className="card-subtle">
+                            <div className="kpi-label">Telefone</div>
+                            <div className="mono" style={{ fontWeight: 600, marginTop: "0.2rem" }}>
+                                {emp.telefone}
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                {/* Dados extras: Cartão, Cheque, Observações */}
+                {isCartao && (
+                    <div
+                        className="card-subtle"
+                        style={{
+                            background: "var(--violet-soft)",
+                            borderColor: "var(--violet-border)",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "0.85rem",
+                        }}
+                    >
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                            <CreditCard size={18} style={{ color: "var(--violet)" }} />
+                            <div>
+                                <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                                    Retirada Mensal: {formatBRL(Number(emp.cartao_valor_retirada || 0), { hide: hideValues })} × {emp.cartao_quantidade_meses} meses
+                                </div>
+                                <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
+                                    NIS Final {emp.cartao_final_nis} · Dia padrão {nisCalendar[emp.cartao_final_nis ?? 1] ?? 20}
+                                </div>
+                            </div>
                         </div>
 
-                        {/* Middle/End Node - Dynamic */}
-                        {isPaid ? (
-                            <div style={{ zIndex: 1, textAlign: 'center', background: 'var(--color-bg)', padding: '0 5px' }}>
-                                <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--color-success)', border: '2px solid var(--color-success)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 4px' }}>
-                                    <CheckCircle size={14} color="white" />
-                                </div>
-                                <span style={{ fontWeight: 600, color: 'var(--color-success)' }}>Pago</span>
-                                <div style={{ fontSize: '0.7rem', color: 'var(--color-text-active)' }}>{paymentDateStr}</div>
-                            </div>
-                        ) : stats.isOverdue ? (
-                            <div style={{ zIndex: 1, textAlign: 'center', background: 'var(--color-bg)', padding: '0 5px' }}>
-                                <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--color-danger)', border: '2px solid var(--color-danger)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 4px' }}>
-                                    <AlertTriangle size={14} color="white" />
-                                </div>
-                                <span style={{ fontWeight: 600, color: 'var(--color-danger)' }}>Vencido</span>
-                                <div style={{ fontSize: '0.7rem', color: 'var(--color-text-active)' }}>{dueDateStr}</div>
-                            </div>
-                        ) : (
-                            <div style={{ zIndex: 1, textAlign: 'center', background: 'var(--color-bg)', padding: '0 5px' }}>
-                                <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--color-surface-2)', border: '2px solid var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 4px' }}>
-                                    <Clock size={12} color="var(--color-primary)" />
-                                </div>
-                                <span style={{ fontWeight: 600 }}>Previsto</span>
-                                <div style={{ fontSize: '0.7rem', color: 'var(--color-text-active)' }}>{dueDateStr}</div>
-                            </div>
+                        {emp.cartao_senha && (
+                            <button
+                                type="button"
+                                onClick={() => setShowPass((p) => !p)}
+                                className="btn btn-secondary btn-sm"
+                            >
+                                Senha: <span className="mono">{showPass ? emp.cartao_senha : "••••"}</span>
+                                {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
                         )}
-                    </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-lg)' }}>
-                    <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '4px' }}>Valor Emprestado</label>
-                        <div style={{ fontSize: '1.1rem', fontWeight: '600' }}>
-                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(emprestimo.valor_emprestado)}
-                        </div>
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '4px' }}>Juros Mensal</label>
-                        <div style={{ fontSize: '1.1rem', fontWeight: '600' }}>
-                            {emprestimo.juros_mensal}% a.m.
-                        </div>
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '4px' }}>Duração Contratada</label>
-                        <div style={{ fontSize: '1.1rem', fontWeight: '600' }}>
-                            {stats.displayDuration}
-                        </div>
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '4px' }}>Lucro Garantido</label>
-                        <div style={{ fontSize: '1.1rem', fontWeight: '600', color: 'var(--color-success)' }}>
-                            + {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.interestOnly)}
-                        </div>
-                    </div>
-                </div>
-
-                {emprestimo.tipo === 'cartao' && (
-                    <div style={{
-                        background: 'var(--color-surface-2)',
-                        padding: '16px',
-                        borderRadius: '8px',
-                        marginTop: 'var(--space-lg)',
-                        border: '1px solid var(--color-border)',
-                        display: 'grid',
-                        gridTemplateColumns: '1fr 1fr',
-                        gap: '12px',
-                        fontSize: '0.9rem'
-                    }}>
-                        <h4 style={{ gridColumn: 'span 2', margin: 0, color: 'var(--color-primary)', fontSize: '0.95rem' }}>Informações do Cartão</h4>
-                        <div>
-                            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '2px' }}>Senha do Cartão</label>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 'bold' }}>
-                                    {showPassword ? emprestimo.cartao_senha : '••••'}
-                                </span>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowPassword(!showPassword)}
-                                    style={{ background: 'none', border: 'none', padding: '2px', cursor: 'pointer', display: 'flex', alignItems: 'center', color: 'var(--color-text-secondary)' }}
-                                >
-                                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                                </button>
-                            </div>
-                        </div>
-                        <div>
-                            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '2px' }}>Final do NIS</label>
-                            <strong>NIS Final {emprestimo.cartao_final_nis}</strong>
-                        </div>
-                        <div>
-                            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '2px' }}>Retirada Mensal</label>
-                            <strong>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(emprestimo.cartao_valor_retirada || 0)} / mês</strong>
-                        </div>
-                        <div>
-                            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '2px' }}>Meses Contratados</label>
-                            <strong>{emprestimo.cartao_quantidade_meses} meses</strong>
-                        </div>
                     </div>
                 )}
 
-                <div style={{ background: 'var(--color-surface-2)', padding: '16px', borderRadius: '8px', marginTop: 'var(--space-lg)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-                        <span style={{ fontWeight: '600' }}>Total {isPaid ? 'Pago' : 'a Receber'}</span>
-                        <span style={{ fontWeight: '700', fontSize: '1.2rem', color: 'var(--color-primary)' }}>
-                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.totalReceivable)}
-                        </span>
+                {(emp.numero_cheque || emp.observacoes) && (
+                    <div className="card-subtle" style={{ display: "flex", flexWrap: "wrap", gap: "0.85rem", alignItems: "center" }}>
+                        {emp.numero_cheque && (
+                            <span className="badge badge-neutral mono">
+                                <FileCheck size={13} /> Cheque #{emp.numero_cheque}
+                            </span>
+                        )}
+                        {emp.observacoes && (
+                            <span style={{ fontSize: "0.86rem", color: "var(--text-secondary)" }}>
+                                {emp.observacoes}
+                            </span>
+                        )}
                     </div>
-                </div>
-            </div>
+                )}
+            </section>
 
-            {/* MODELO 2: MONTHLY INTEREST SECTION */}
-            {emprestimo.cobranca_mensal && !isPaid && (
-                <div style={{ marginTop: 'var(--space-lg)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: 'var(--space-md)', paddingBottom: '8px', borderBottom: '1px solid var(--color-border)' }}>
-                        <Clock size={18} color="var(--color-text-secondary)" />
-                        <h3 style={{ fontSize: '1rem', fontWeight: 600 }}>{emprestimo.tipo === 'cartao' ? 'Retiradas Mensais' : 'Juros Mensais'}</h3>
+            {/* Cronograma de Parcelas (Pendentes + Pagas com Estorno!) */}
+            {parcelas.length > 0 && (
+                <section className="card">
+                    <div
+                        style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "0.75rem",
+                            marginBottom: "1rem",
+                        }}
+                    >
+                        <h2 style={{ fontSize: "1.05rem" }}>
+                            {isCartao ? "Cronograma de Retiradas (NIS)" : "Parcelas de Juros Mensais"}
+                        </h2>
+
+                        <div className="tabs-bar">
+                            <button
+                                type="button"
+                                onClick={() => setParcelTab("pendentes")}
+                                className={`tab-btn ${parcelTab === "pendentes" ? "tab-btn-active" : ""}`}
+                            >
+                                Pendentes ({pendingParcels.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setParcelTab("pagas")}
+                                className={`tab-btn ${parcelTab === "pagas" ? "tab-btn-active" : ""}`}
+                            >
+                                Pagas ({paidParcels.length})
+                            </button>
+                        </div>
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        {emprestimosMeses
-                            .filter(m => m.emprestimo_id === emprestimo.id && !m.pago)
-                            .sort((a, b) => a.mes_referencia.localeCompare(b.mes_referencia))
-                            .map((mes) => {
-                                const now = new Date();
-                                const currentYear = now.getFullYear();
-                                const currentMonthIdx = now.getMonth() + 1;
-                                const currentMonthStr = `${currentYear}-${String(currentMonthIdx).padStart(2, '0')}`;
-
-                                const isPast = mes.mes_referencia < currentMonthStr;
-                                const isCurrent = mes.mes_referencia === currentMonthStr;
-                                const isFuture = mes.mes_referencia > currentMonthStr;
-                                const isReleased = isPast || isCurrent;
-
-                                // Format Month YYYY-MM -> Month Name
-                                const [mYear, mMonth] = mes.mes_referencia.split('-');
-                                const dateObj = new Date(parseInt(mYear), parseInt(mMonth) - 1, 1);
-                                const monthName = dateObj.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
-                                const capitalizedMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
-
-                                // --- DUE DATE CALCULATION ---
-                                const dueDateObj = calcularVencimentoParcela(
-                                    emprestimo.data_inicio,
-                                    mes.mes_referencia,
-                                    emprestimo.tipo === 'cartao',
-                                    emprestimo.cartao_final_nis,
-                                    nisCalendar
-                                );
-                                const calculatedDueDateStr = dueDateObj.toLocaleDateString('pt-BR');
-                                // ---------------------------------------------------------------
-
-                                return (
-                                    <div key={mes.id} className="card" style={{ padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderLeft: isPast ? '4px solid var(--color-danger)' : (isCurrent ? '4px solid var(--color-success)' : '4px solid var(--color-border)') }}>
+                    {parcelTab === "pendentes" ? (
+                        pendingParcels.length === 0 ? (
+                            <div className="empty-state" style={{ padding: "1.75rem 1rem" }}>
+                                <div className="empty-state-icon" style={{ color: "var(--success)" }}>
+                                    <CheckCircle2 size={20} />
+                                </div>
+                                <div style={{ fontWeight: 600 }}>Todas as parcelas foram recebidas!</div>
+                                {!summary.isPaid && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setFinishOpen(true)}
+                                        className="btn btn-success btn-sm"
+                                        style={{ marginTop: "0.35rem" }}
+                                    >
+                                        Finalizar Contrato Agora
+                                    </button>
+                                )}
+                            </div>
+                        ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                                {pendingParcels.map((p) => (
+                                    <div
+                                        key={p.id}
+                                        className="card-subtle"
+                                        style={{
+                                            display: "flex",
+                                            flexWrap: "wrap",
+                                            alignItems: "center",
+                                            justifyContent: "space-between",
+                                            gap: "0.75rem",
+                                            borderColor: p.isOverdue
+                                                ? "var(--danger-border)"
+                                                : p.isToday
+                                                    ? "var(--warning-border)"
+                                                    : "var(--border-subtle)",
+                                        }}
+                                    >
                                         <div>
-                                            <div style={{ fontWeight: 600, fontSize: '1rem' }}>{capitalizedMonth}</div>
-                                            <div style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-                                                {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(mes.valor_juros)}
+                                            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                                                <strong style={{ fontSize: "0.94rem" }}>{formatMonthYearBR(p.mes_referencia)}</strong>
+                                                <span
+                                                    className={`badge ${
+                                                        p.isOverdue
+                                                            ? "badge-danger"
+                                                            : p.isToday
+                                                                ? "badge-warning"
+                                                                : "badge-neutral"
+                                                    }`}
+                                                >
+                                                    {p.isOverdue ? "Atrasada" : p.isToday ? "Vence Hoje" : "A vencer"}
+                                                </span>
                                             </div>
-                                            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-tertiary)', marginTop: '2px', opacity: 0.8 }}>
-                                                Vencimento: {calculatedDueDateStr}
-                                            </div>
-
-                                            <div style={{ marginTop: '6px' }}>
-                                                {isPast && (
-                                                    <span style={{ fontSize: '0.75rem', color: 'var(--color-danger)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <AlertTriangle size={12} /> Atrasado
-                                                    </span>
-                                                )}
-                                                {isCurrent && (
-                                                    <span style={{ fontSize: '0.75rem', color: 'var(--color-success)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <CheckCircle size={12} /> Mês atual
-                                                    </span>
-                                                )}
-                                                {isFuture && (
-                                                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                        <Clock size={12} /> Aguardando mês
-                                                    </span>
-                                                )}
+                                            <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
+                                                Vencimento exato: <span className="mono">{formatDateBR(p.dueDateStr)}</span>
                                             </div>
                                         </div>
 
-                                        {isReleased ? (
+                                        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                                            <span className="mono" style={{ fontWeight: 800, fontSize: "0.98rem" }}>
+                                                {formatBRL(Number(p.valor_juros), { hide: hideValues })}
+                                            </span>
                                             <button
-                                                className="btn btn-primary"
-                                                style={{ fontSize: '0.8rem', padding: '8px 16px' }}
-                                                onClick={() => pagarParcelaJuros(mes.id)}
+                                                type="button"
+                                                disabled={payingParcelId === p.id}
+                                                onClick={() => void handlePayParcel(p.id)}
+                                                className="btn btn-success btn-sm"
                                             >
-                                                {emprestimo.tipo === 'cartao' ? 'Confirmar retirada' : 'Pagar juros'}
+                                                <CheckCircle2 size={14} />
+                                                {payingParcelId === p.id
+                                                    ? "Confirmando..."
+                                                    : isCartao
+                                                        ? "Confirmar Retirada"
+                                                        : "Receber Juros"}
                                             </button>
-                                        ) : (
-                                            <div style={{ opacity: 0.5 }}>
-                                                {/* No button for future */}
-                                            </div>
-                                        )}
+                                        </div>
                                     </div>
-                                );
-                            })}
-                        {emprestimosMeses.filter(m => m.emprestimo_id === emprestimo.id && !m.pago).length === 0 && (
-                            <div style={{ textAlign: 'center', padding: '20px', color: 'var(--color-text-secondary)', fontSize: '0.9rem' }}>
-                                Todos os juros mensais estão em dia!
+                                ))}
                             </div>
-                        )}
-                    </div>
-                </div>
+                        )
+                    ) : paidParcels.length === 0 ? (
+                        <div className="empty-state" style={{ padding: "1.75rem 1rem" }}>
+                            <div style={{ fontWeight: 600 }}>Nenhuma parcela paga ainda</div>
+                        </div>
+                    ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                            {paidParcels.map((p) => (
+                                <div
+                                    key={p.id}
+                                    className="card-subtle"
+                                    style={{
+                                        display: "flex",
+                                        flexWrap: "wrap",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: "0.75rem",
+                                        borderColor: "var(--success-border)",
+                                    }}
+                                >
+                                    <div>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                                            <strong style={{ fontSize: "0.94rem" }}>{formatMonthYearBR(p.mes_referencia)}</strong>
+                                            <span className="badge badge-success">Recebida</span>
+                                        </div>
+                                        <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
+                                            Venc. <span className="mono">{formatDateBR(p.dueDateStr)}</span>
+                                            {p.pago_em && (
+                                                <>
+                                                    {" · "}Pago em <span className="mono text-success">{formatDateBR(p.pago_em)}</span>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                                        <span className="mono text-success" style={{ fontWeight: 700 }}>
+                                            {formatBRL(Number(p.valor_juros), { hide: hideValues })}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setUndoParcelTarget(p)}
+                                            className="btn btn-ghost btn-sm"
+                                        >
+                                            <RotateCcw size={14} /> Estornar
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </section>
             )}
 
-            {/* Admin Actions: Always available */}
-            <div style={{ marginTop: 'var(--space-xl)' }}>
-                <h3 style={{ fontSize: '0.9rem', marginBottom: 'var(--space-md)', color: 'var(--color-text-secondary)' }}>Ações de Controle</h3>
-                <button
-                    onClick={() => setIsDeleteModalOpen(true)}
-                    className="btn btn-full"
-                    style={{ background: 'transparent', border: '1px solid var(--color-danger)', color: 'var(--color-danger)', justifyContent: 'center' }}
-                >
-                    <UserX size={18} style={{ marginRight: '8px' }} /> Apagar Empréstimo
-                </button>
-            </div>
+            {/* Modais de Confirmação */}
+            <ConfirmationModal
+                isOpen={finishOpen}
+                onClose={() => setFinishOpen(false)}
+                title="Quitar Contrato"
+                description={`Confirmar o recebimento total e encerramento do contrato de ${emp.cliente_nome}?`}
+                confirmText="Confirmar Quitação"
+                type="success"
+                onConfirm={async () => {
+                    await marcarEmprestimoPago(emp.id);
+                    setFinishOpen(false);
+                }}
+            />
+
+            <ConfirmationModal
+                isOpen={suggestFinishOpen}
+                onClose={() => setSuggestFinishOpen(false)}
+                title="Todas as Retiradas Concluídas!"
+                description={`Você acabou de confirmar a última retirada do cartão de ${emp.cliente_nome}. Deseja marcar o contrato inteiro como Quitado agora?`}
+                confirmText="Sim, Finalizar Contrato"
+                cancelText="Deixar Ativo"
+                type="success"
+                onConfirm={async () => {
+                    await marcarEmprestimoPago(emp.id);
+                    setSuggestFinishOpen(false);
+                }}
+            />
+
+            <ConfirmationModal
+                isOpen={reopenOpen}
+                onClose={() => setReopenOpen(false)}
+                title="Reabrir Contrato"
+                description={`Deseja reabrir o contrato de ${emp.cliente_nome} para o status Ativo?`}
+                confirmText="Reabrir"
+                type="warning"
+                onConfirm={async () => {
+                    await desfazerPagamentoEmprestimo(emp.id);
+                    setReopenOpen(false);
+                }}
+            />
+
+            <ConfirmationModal
+                isOpen={Boolean(undoParcelTarget)}
+                onClose={() => setUndoParcelTarget(null)}
+                title="Estornar Parcela"
+                description={`Deseja estornar a parcela de ${undoParcelTarget ? formatMonthYearBR(undoParcelTarget.mes_referencia) : ""} para Pendente?`}
+                confirmText="Estornar"
+                type="warning"
+                onConfirm={async () => {
+                    if (!undoParcelTarget) return;
+                    await desfazerParcelaJuros(undoParcelTarget.id);
+                    setUndoParcelTarget(null);
+                }}
+            />
 
             <DeleteConfirmModal
-                isOpen={isDeleteModalOpen}
-                onClose={() => setIsDeleteModalOpen(false)}
+                isOpen={deleteOpen}
+                onClose={() => setDeleteOpen(false)}
+                itemName={emp.cliente_nome}
+                isDeleting={deleting}
                 onConfirm={async () => {
-                    await deletarEmprestimo(emprestimo.id);
-                    router.push("/loans");
+                    setDeleting(true);
+                    try {
+                        await deletarEmprestimo(emp.id);
+                        router.replace("/loans");
+                    } finally {
+                        setDeleting(false);
+                    }
                 }}
-                itemName={emprestimo.cliente_nome}
-                itemType="Empréstimo"
             />
         </div>
     );

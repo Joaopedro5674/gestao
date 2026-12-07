@@ -1,447 +1,457 @@
 "use client";
 
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { Plus, TrendingUp, Eye, EyeOff, Edit2, CheckCircle, AlertTriangle, Lock, Calculator, Phone, Calendar, Search } from "lucide-react";
+import {
+    Banknote,
+    CreditCard,
+    Plus,
+    Search,
+    Calculator,
+    Calendar,
+    CheckCircle2,
+    Edit3,
+    ArrowUpRight,
+    Eye,
+    EyeOff,
+    FileCheck,
+} from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { useToast } from "@/components/ToastProvider";
-import { Emprestimo } from "@/types";
-import { useState, useMemo } from "react";
-import LoanCalculatorModal from "@/components/LoanCalculatorModal";
 import ConfirmationModal from "@/components/ConfirmationModal";
 import NisCalendarModal from "@/components/NisCalendarModal";
+import LoanCalculatorModal from "@/components/LoanCalculatorModal";
+import { formatDateBR, getTodayBRT } from "@/utils/dateBrt";
+import { formatBRL, roundMoney } from "@/utils/formatters";
+import { getLoanStatusSummary } from "@/utils/loanEngine";
+import type { Emprestimo } from "@/types";
 
-type FilterType = 'todos' | 'ativos' | 'pagos' | 'cartao';
+type LoanFilter = "todos" | "ativos" | "vencidos" | "comum" | "mensal" | "cartao" | "pagos";
 
 export default function LoansPage() {
-    const { emprestimos, emprestimosMeses, loading } = useApp();
-    const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
-    const [isNisCalendarOpen, setIsNisCalendarOpen] = useState(false);
-    const [searchQuery, setSearchQuery] = useState('');
-    const [activeFilter, setActiveFilter] = useState<FilterType>('todos');
+    const {
+        emprestimos,
+        emprestimosMeses,
+        nisCalendar,
+        loading,
+        hideValues,
+        marcarEmprestimoPago,
+    } = useApp();
 
-    const counts = useMemo(() => {
-        const ativos = emprestimos.filter(e => e.status === 'ativo').length;
-        const pagos = emprestimos.filter(e => e.status === 'pago').length;
-        const cartao = emprestimos.filter(e => e.tipo === 'cartao').length;
-        return { ativos, pagos, cartao, total: emprestimos.length };
-    }, [emprestimos]);
+    const todayStr = getTodayBRT();
+    const [search, setSearch] = useState("");
+    const [filter, setFilter] = useState<LoanFilter>("ativos");
+    const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+    const [finishTarget, setFinishTarget] = useState<Emprestimo | null>(null);
+    const [nisOpen, setNisOpen] = useState(false);
+    const [calcOpen, setCalcOpen] = useState(false);
 
-    const filteredLoans = useMemo(() => {
-        let list = [...emprestimos];
-        // Filter
-        if (activeFilter === 'ativos') list = list.filter(e => e.status === 'ativo');
-        else if (activeFilter === 'pagos') list = list.filter(e => e.status === 'pago');
-        else if (activeFilter === 'cartao') list = list.filter(e => e.tipo === 'cartao');
-        // Search
-        if (searchQuery.trim()) {
-            const q = searchQuery.toLowerCase();
-            list = list.filter(e => e.cliente_nome.toLowerCase().includes(q));
-        }
-        // Sort: active first, then by due date
-        list.sort((a, b) => {
-            const statusA = a.status === 'pago' ? 1 : 0;
-            const statusB = b.status === 'pago' ? 1 : 0;
-            if (statusA !== statusB) return statusA - statusB;
-            return a.data_fim.localeCompare(b.data_fim);
+    const enriched = useMemo(() => {
+        return emprestimos
+            .map((emp) => ({
+                emp,
+                summary: getLoanStatusSummary(emp, emprestimosMeses, nisCalendar, todayStr),
+            }))
+            .sort((a, b) => {
+                if (a.summary.isPaid !== b.summary.isPaid) return a.summary.isPaid ? 1 : -1;
+                if (a.summary.isOverdue !== b.summary.isOverdue) return a.summary.isOverdue ? -1 : 1;
+                return (a.summary.nextDueDateStr || a.emp.data_fim).localeCompare(
+                    b.summary.nextDueDateStr || b.emp.data_fim
+                );
+            });
+    }, [emprestimos, emprestimosMeses, nisCalendar, todayStr]);
+
+    const kpis = useMemo(() => {
+        const actives = enriched.filter((x) => !x.summary.isPaid);
+        return {
+            principalOnStreet: roundMoney(actives.reduce((a, x) => a + Number(x.emp.valor_emprestado), 0)),
+            expectedProfit: roundMoney(actives.reduce((a, x) => a + x.summary.profitAmount, 0)),
+            alreadyReceived: roundMoney(actives.reduce((a, x) => a + x.summary.paidAmount, 0)),
+            overdueCount: actives.filter((x) => x.summary.isOverdue).length,
+            activeCount: actives.length,
+            paidCount: enriched.length - actives.length,
+        };
+    }, [enriched]);
+
+    const filtered = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return enriched.filter(({ emp, summary }) => {
+            if (filter === "ativos" && summary.isPaid) return false;
+            if (filter === "pagos" && !summary.isPaid) return false;
+            if (filter === "vencidos" && !summary.isOverdue) return false;
+            if (filter === "cartao" && emp.tipo !== "cartao") return false;
+            if (filter === "comum" && (emp.tipo === "cartao" || emp.cobranca_mensal)) return false;
+            if (filter === "mensal" && (emp.tipo === "cartao" || !emp.cobranca_mensal)) return false;
+
+            if (q) {
+                const hay = `${emp.cliente_nome} ${emp.telefone || ""} ${emp.numero_cheque || ""} ${emp.observacoes || ""}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
         });
-        return list;
-    }, [emprestimos, activeFilter, searchQuery]);
+    }, [enriched, filter, search]);
 
     if (loading) {
-        return <div className="container" style={{ textAlign: 'center', padding: 'var(--space-xl)' }}>Carregando...</div>;
+        return (
+            <div className="page-shell">
+                <div className="skeleton" style={{ height: 48, width: 240, marginBottom: 20 }} />
+                <div className="grid-kpi">
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                </div>
+                <div className="grid-2">
+                    <div className="skeleton" style={{ height: 240 }} />
+                    <div className="skeleton" style={{ height: 240 }} />
+                </div>
+            </div>
+        );
     }
 
     return (
-        <div className="container animate-fade-in">
-            <header style={{ marginBottom: 'var(--space-lg)' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '16px' }}>
-                    <div>
-                        <h1 style={{ marginBottom: '2px', fontSize: '1.5rem', fontWeight: 800 }}>Meus Empréstimos</h1>
-                        <span style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                            {counts.ativos} ativo{counts.ativos !== 1 ? 's' : ''} · {counts.pagos} pago{counts.pagos !== 1 ? 's' : ''}
-                        </span>
+        <div className="page-shell">
+            <header className="page-header">
+                <div>
+                    <div className="page-eyebrow">
+                        <Banknote size={13} />
+                        <span>Carteira de Crédito</span>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', width: '100%' }}>
-                        <button
-                            onClick={() => setIsNisCalendarOpen(true)}
-                            className="btn"
-                            style={{
-                                padding: '0.5rem 0.6rem',
-                                background: 'var(--color-surface-2)',
-                                color: 'var(--color-text-primary)',
-                                border: '1px solid var(--color-border)',
-                                fontSize: '0.8rem',
-                                fontWeight: 700,
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                justifyContent: 'center'
-                            }}
-                        >
-                            <Calendar size={15} style={{ color: 'var(--color-primary)' }} /> NIS
-                        </button>
-                        <button
-                            onClick={() => setIsCalculatorOpen(true)}
-                            className="btn"
-                            style={{
-                                padding: '0.5rem 0.6rem',
-                                background: 'rgba(99, 102, 241, 0.15)',
-                                color: 'var(--color-primary)',
-                                border: '1px solid rgba(99, 102, 241, 0.3)',
-                                fontSize: '0.8rem',
-                                fontWeight: 700,
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                justifyContent: 'center'
-                            }}
-                        >
-                            <Calculator size={15} /> Juros
-                        </button>
-                        <Link
-                            href="/loans/new?type=cartao"
-                            className="btn"
-                            style={{
-                                padding: '0.5rem 0.6rem',
-                                background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
-                                color: 'white',
-                                border: 'none',
-                                fontSize: '0.8rem',
-                                fontWeight: 700,
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                justifyContent: 'center'
-                            }}
-                        >
-                            <Plus size={15} /> Cartão
-                        </Link>
-                        <Link href="/loans/new" className="btn btn-primary" style={{ padding: '0.5rem 0.6rem', fontSize: '0.8rem', fontWeight: 700, justifyContent: 'center', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <Plus size={15} /> Comum
-                        </Link>
-                    </div>
+                    <h1>Empréstimos</h1>
+                    <p className="page-subtitle">
+                        {kpis.activeCount} ativo(s) · {kpis.paidCount} quitado(s)
+                    </p>
                 </div>
 
-                {/* Search */}
-                <div style={{ position: 'relative', marginBottom: '12px' }}>
-                    <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-tertiary)' }} />
-                    <input
-                        type="text"
-                        placeholder="Buscar por nome do cliente..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        className="search-input"
-                    />
-                </div>
-
-                {/* Filter Pills */}
-                <div className="filter-pills">
-                    {[
-                        { key: 'todos' as FilterType, label: `Todos (${counts.total})` },
-                        { key: 'ativos' as FilterType, label: `Ativos (${counts.ativos})` },
-                        { key: 'pagos' as FilterType, label: `Pagos (${counts.pagos})` },
-                        { key: 'cartao' as FilterType, label: `Cartão (${counts.cartao})` },
-                    ].map(f => (
-                        <button
-                            key={f.key}
-                            onClick={() => setActiveFilter(f.key)}
-                            className={`filter-pill ${activeFilter === f.key ? 'filter-pill-active' : ''}`}
-                        >
-                            {f.label}
-                        </button>
-                    ))}
+                <div className="header-actions">
+                    <button type="button" onClick={() => setNisOpen(true)} className="btn btn-secondary btn-sm">
+                        <Calendar size={15} /> NIS
+                    </button>
+                    <button type="button" onClick={() => setCalcOpen(true)} className="btn btn-secondary btn-sm">
+                        <Calculator size={15} /> Simulador
+                    </button>
+                    <Link href="/loans/new?type=cartao" className="btn btn-secondary btn-sm">
+                        <CreditCard size={15} /> + Cartão
+                    </Link>
+                    <Link href="/loans/new" className="btn btn-primary btn-sm">
+                        <Plus size={15} /> + Comum
+                    </Link>
                 </div>
             </header>
 
-            {emprestimos.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: 'var(--space-xl) var(--space-md)', background: 'var(--color-surface-1)', borderRadius: 'var(--radius-lg)', border: '1px dashed var(--color-border)' }}>
-                    <TrendingUp size={48} style={{ color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-md)', opacity: 0.5 }} />
-                    <h3 style={{ marginBottom: '8px', color: 'var(--color-text-secondary)' }}>Nenhum empréstimo ativo</h3>
-                    <p style={{ marginBottom: 'var(--space-lg)', fontSize: '0.9rem' }}>Registre empréstimos para calcular juros e prazos automaticamente.</p>
-                    <Link href="/loans/new" className="btn btn-primary">
-                        Criar Primeiro Empréstimo
-                    </Link>
+            {/* KPIs */}
+            <section className="grid-kpi">
+                <div className="kpi-card">
+                    <span className="kpi-label">Capital na Rua</span>
+                    <span className="kpi-value">{formatBRL(kpis.principalOnStreet, { hide: hideValues })}</span>
                 </div>
-            ) : filteredLoans.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: 'var(--space-xl) var(--space-md)', color: 'var(--color-text-secondary)' }}>
-                    <Search size={32} style={{ opacity: 0.3, marginBottom: '12px' }} />
-                    <p>Nenhum empréstimo encontrado para &quot;{searchQuery}&quot;</p>
+                <div className="kpi-card">
+                    <span className="kpi-label">Lucro Contratado</span>
+                    <span className="kpi-value text-success">{formatBRL(kpis.expectedProfit, { hide: hideValues })}</span>
                 </div>
-            ) : (
-                <div style={{ display: 'grid', gap: 'var(--space-md)' }}>
-                    {filteredLoans.map((emprestimo) => (
-                        <LoanCard key={emprestimo.id} emprestimo={emprestimo} />
+                <div className="kpi-card">
+                    <span className="kpi-label">Já Recebido (Ativos)</span>
+                    <span className="kpi-value text-info">{formatBRL(kpis.alreadyReceived, { hide: hideValues })}</span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Contratos Vencidos</span>
+                    <span className={`kpi-value ${kpis.overdueCount > 0 ? "text-danger" : "text-success"}`}>
+                        {kpis.overdueCount}
+                    </span>
+                </div>
+            </section>
+
+            {/* Filtros & Busca */}
+            <div
+                style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.75rem",
+                    marginBottom: "1.25rem",
+                }}
+            >
+                <div className="filter-pills">
+                    {(
+                        [
+                            ["ativos", `Ativos (${kpis.activeCount})`],
+                            ["vencidos", `Vencidos (${kpis.overdueCount})`],
+                            ["comum", "Comum"],
+                            ["mensal", "Juros Mensais"],
+                            ["cartao", "Cartão NIS"],
+                            ["pagos", `Quitados (${kpis.paidCount})`],
+                            ["todos", "Todos"],
+                        ] as [LoanFilter, string][]
+                    ).map(([key, label]) => (
+                        <button
+                            key={key}
+                            type="button"
+                            onClick={() => setFilter(key)}
+                            className={`filter-pill ${filter === key ? "filter-pill-active" : ""}`}
+                        >
+                            {label}
+                        </button>
                     ))}
                 </div>
-            )}
 
-            <LoanCalculatorModal
-                isOpen={isCalculatorOpen}
-                onClose={() => setIsCalculatorOpen(false)}
-            />
-
-            <NisCalendarModal
-                isOpen={isNisCalendarOpen}
-                onClose={() => setIsNisCalendarOpen(false)}
-            />
-        </div>
-    );
-}
-
-
-function LoanCard({ emprestimo }: { emprestimo: Emprestimo }) {
-    const { marcarEmprestimoPago, emprestimosMeses } = useApp();
-    const { showToast } = useToast();
-    const [showPaidModal, setShowPaidModal] = useState(false);
-    const [showPassword, setShowPassword] = useState(false);
-
-    const isPaid = emprestimo.status === 'pago';
-
-    // Stats are now direct from DB (Immutable Contract)
-    const stats = {
-        daysTotal: emprestimo.dias_contratados,
-        displayDuration: `${emprestimo.dias_contratados} dias`,
-        totalReceivable: emprestimo.valor_emprestado + emprestimo.juros_total_contratado,
-        interestOnly: emprestimo.juros_total_contratado,
-        // Overdue check
-        isOverdue: false
-    };
-
-    if (!isPaid) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const due = new Date(emprestimo.data_fim + 'T12:00:00');
-        due.setHours(0, 0, 0, 0);
-        stats.isOverdue = today > due;
-    }
-
-    // Dates
-    const startDateStr = new Date(emprestimo.data_inicio + 'T12:00:00').toLocaleDateString('pt-BR');
-    const dueDateStr = new Date(emprestimo.data_fim + 'T12:00:00').toLocaleDateString('pt-BR');
-
-    const handleMarkAsPaid = async () => {
-        await marcarEmprestimoPago(emprestimo.id);
-        showToast("Empréstimo encerrado com sucesso", "success");
-    };
-
-    return (
-        <div className="card card-hover" style={{ padding: 0, overflow: 'hidden', border: '1px solid var(--color-border)', opacity: isPaid ? 0.55 : 1, position: 'relative' }}>
-            {isPaid && (
-                <div style={{ position: 'absolute', top: '12px', right: '-28px', background: 'var(--color-success)', color: 'white', fontSize: '0.6rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.1em', padding: '2px 32px', transform: 'rotate(45deg)', zIndex: 1 }}>
-                    Finalizado
+                <div className="search-wrap" style={{ maxWidth: 280 }}>
+                    <Search size={15} className="search-icon" />
+                    <input
+                        type="text"
+                        placeholder="Nome, telefone, cheque ou obs..."
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        className="search-input"
+                    />
                 </div>
-            )}
-            {/* Header / Status */}
-            <div style={{
-                background: isPaid ? 'rgba(var(--color-success-rgb), 0.1)' : stats.isOverdue ? 'rgba(var(--color-danger-rgb), 0.1)' : 'var(--color-surface-2)',
-                padding: '12px 16px',
-                borderBottom: '1px solid var(--color-border)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', rowGap: '6px' }}>
-                    <div style={{
-                        fontSize: '0.75rem',
-                        fontWeight: '600',
-                        color: isPaid ? 'var(--color-success)' : stats.isOverdue ? 'var(--color-danger)' : 'var(--color-primary)',
-                        display: 'flex', alignItems: 'center', gap: '4px', textTransform: 'uppercase',
-                        whiteSpace: 'nowrap', maxWidth: '100%'
-                    }}>
-                        {isPaid ? <CheckCircle size={14} /> : stats.isOverdue ? <AlertTriangle size={14} /> : <CheckCircle size={14} />}
-                        {isPaid ? 'Pago' : stats.isOverdue ? 'Vencido' : 'Em Andamento'}
-                    </div>
-
-                    {!isPaid && (
-                        <div style={{
-                            fontSize: '0.6rem', background: 'var(--color-primary)', color: 'white', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '2px',
-                            whiteSpace: 'nowrap', maxWidth: '100%'
-                        }} title="O valor dos juros é fixo conforme o contrato">
-                            <CheckCircle size={8} /> Juros Garantidos
-                        </div>
-                    )}
-
-                    {emprestimo.cobranca_mensal && (
-                        <div style={{
-                            fontSize: '0.6rem', background: 'var(--color-primary)', color: 'white', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '2px',
-                            whiteSpace: 'nowrap', maxWidth: '100%'
-                        }} title="Cobrança mensal de juros ativa">
-                            <CheckCircle size={8} /> Juros Mensais
-                        </div>
-                    )}
-
-                    {emprestimo.tipo === 'cartao' && (
-                        <div style={{
-                            fontSize: '0.6rem', background: 'linear-gradient(135deg, #6366f1, #4f46e5)', color: 'white', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '2px',
-                            whiteSpace: 'nowrap', maxWidth: '100%'
-                        }} title="Empréstimo tipo Cartão">
-                            <CheckCircle size={8} /> Cartão
-                        </div>
-                    )}
-                </div>
-
-                <span style={{ color: 'var(--color-text-tertiary)', fontWeight: 'normal', fontSize: '0.8rem' }}>
-                    {Number(emprestimo.juros_mensal).toFixed(2)}% a.m
-                </span>
             </div>
 
-            <div style={{ padding: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
-                    <div>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>Valor Emprestado</div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: '800', color: 'var(--color-text-primary)' }}>
-                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(emprestimo.valor_emprestado)}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <h3 style={{ textTransform: 'capitalize', margin: 0, wordBreak: 'break-word', overflowWrap: 'break-word', maxWidth: '100%' }}>{emprestimo.cliente_nome}</h3>
-                            {emprestimo.telefone && (
-                                <span style={{ fontSize: '0.8rem', color: 'var(--color-text-tertiary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                    <Phone size={12} /> {emprestimo.telefone}
-                                </span>
-                            )}
-                        </div>
-                        {emprestimo.numero_cheque && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--color-primary)', fontWeight: '600', marginTop: '2px' }}>
-                                📝 Cheque Nº {emprestimo.numero_cheque}
-                            </div>
-                        )}
-                        {emprestimo.observacoes && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                                💬 {emprestimo.observacoes}
-                            </div>
-                        )}
+            {/* Cards de Empréstimos */}
+            {filtered.length === 0 ? (
+                <div className="empty-state">
+                    <div className="empty-state-icon">
+                        <Banknote size={22} />
                     </div>
-                    <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>Lucro Líquido</div>
-                        <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--color-success)' }}>
-                            +{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.interestOnly)}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>
-                            {stats.displayDuration}
-                        </div>
-                    </div>
+                    <div style={{ fontWeight: 600 }}>Nenhum empréstimo encontrado</div>
+                    <p style={{ fontSize: "0.84rem" }}>
+                        {search
+                            ? `Sem resultados para "${search}".`
+                            : "Não há contratos neste filtro no momento."}
+                    </p>
                 </div>
+            ) : (
+                <div className="grid-2">
+                    {filtered.map(({ emp, summary }) => {
+                        const isCartao = emp.tipo === "cartao";
+                        const showPass = Boolean(revealedPasswords[emp.id]);
+                        const modalityLabel = isCartao
+                            ? `Cartão · NIS ${emp.cartao_final_nis}`
+                            : emp.cobranca_mensal
+                                ? "Juros Mensais"
+                                : "Pagamento Único";
 
-                {emprestimo.tipo === 'cartao' && (
-                    <div style={{
-                        background: 'var(--color-surface-2)',
-                        padding: '12px',
-                        borderRadius: '8px',
-                        marginBottom: '16px',
-                        border: '1px solid var(--color-border)',
-                        fontSize: '0.85rem',
-                        display: 'grid',
-                        gridTemplateColumns: '1fr 1fr',
-                        gap: '8px'
-                    }}>
-                        <div>
-                            <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '0.75rem' }}>Senha do Cartão</span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 'bold' }}>
-                                    {showPassword ? emprestimo.cartao_senha : '••••'}
-                                </span>
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.preventDefault();
-                                        setShowPassword(!showPassword);
+                        const progressPct =
+                            summary.totalInstallmentsCount > 0
+                                ? Math.round((summary.paidInstallmentsCount / summary.totalInstallmentsCount) * 100)
+                                : summary.isPaid
+                                    ? 100
+                                    : 0;
+
+                        return (
+                            <article
+                                key={emp.id}
+                                className="card"
+                                style={{
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "0.9rem",
+                                    borderColor: summary.isOverdue
+                                        ? "var(--danger-border)"
+                                        : summary.isPaid
+                                            ? "var(--success-border)"
+                                            : "var(--border-default)",
+                                }}
+                            >
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
+                                    <div>
+                                        <Link
+                                            href={`/loans/${emp.id}`}
+                                            style={{ fontSize: "1.06rem", fontWeight: 700, color: "var(--text-primary)" }}
+                                        >
+                                            {emp.cliente_nome}
+                                        </Link>
+                                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.35rem" }}>
+                                            <span className={`badge ${isCartao ? "badge-violet" : "badge-neutral"}`}>
+                                                {modalityLabel}
+                                            </span>
+                                            <span
+                                                className={`badge ${
+                                                    summary.isPaid
+                                                        ? "badge-success"
+                                                        : summary.isOverdue
+                                                            ? "badge-danger"
+                                                            : "badge-accent"
+                                                }`}
+                                            >
+                                                {summary.isPaid
+                                                    ? "Quitado"
+                                                    : summary.isOverdue
+                                                        ? summary.overdueInstallmentsCount > 0
+                                                            ? `${summary.overdueInstallmentsCount} Parcela(s) Atrasada(s)`
+                                                            : "Vencido"
+                                                        : "Em Dia"}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <span className="badge badge-neutral mono">
+                                        {Number(emp.juros_mensal).toFixed(2).replace(".", ",")}% a.m.
+                                    </span>
+                                </div>
+
+                                {/* Valores principais */}
+                                <div
+                                    className="card-subtle"
+                                    style={{
+                                        display: "grid",
+                                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                                        gap: "0.5rem",
+                                        padding: "0.75rem",
                                     }}
-                                    style={{ background: 'none', border: 'none', padding: '2px', cursor: 'pointer', display: 'flex', alignItems: 'center', color: 'var(--color-text-secondary)' }}
                                 >
-                                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                                </button>
-                            </div>
-                        </div>
-                        <div>
-                            <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '0.75rem' }}>Final do NIS</span>
-                            <strong>NIS Final {emprestimo.cartao_final_nis}</strong>
-                        </div>
-                        <div style={{ gridColumn: 'span 2' }}>
-                            <span style={{ color: 'var(--color-text-secondary)', display: 'block', fontSize: '0.75rem' }}>Retirada Mensal</span>
-                            <strong>
-                                {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(emprestimo.cartao_valor_retirada || 0)} / mês ({emprestimo.cartao_quantidade_meses} meses)
-                            </strong>
-                        </div>
-                    </div>
-                )}
+                                    <div>
+                                        <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                                            Emprestado
+                                        </div>
+                                        <div className="mono" style={{ fontWeight: 700, fontSize: "0.94rem" }}>
+                                            {formatBRL(Number(emp.valor_emprestado), { hide: hideValues })}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                                            Lucro
+                                        </div>
+                                        <div
+                                            className={`mono ${summary.profitAmount < 0 ? "text-danger" : "text-success"}`}
+                                            style={{ fontWeight: 700, fontSize: "0.94rem" }}
+                                        >
+                                            {formatBRL(summary.profitAmount, { hide: hideValues, showSign: true })}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                                            {summary.isPaid ? "Total Pago" : "Restante"}
+                                        </div>
+                                        <div className="mono text-primary" style={{ fontWeight: 800, fontSize: "0.94rem" }}>
+                                            {formatBRL(summary.isPaid ? summary.totalContractAmount : summary.remainingAmount, { hide: hideValues })}
+                                        </div>
+                                    </div>
+                                </div>
 
-                {/* Progress Bar for Monthly Installments */}
-                {emprestimo.cobranca_mensal && (() => {
-                    const loanMonths = emprestimosMeses.filter(m => m.emprestimo_id === emprestimo.id);
-                    const total = loanMonths.length;
-                    const paid = loanMonths.filter(m => m.pago).length;
-                    const pct = total > 0 ? Math.round((paid / total) * 100) : 0;
-                    if (total === 0) return null;
-                    return (
-                        <div style={{ marginBottom: '16px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                                <span>{paid} de {total} parcelas pagas</span>
-                                <span style={{ fontWeight: '700', color: pct === 100 ? 'var(--color-success)' : 'var(--color-text-primary)' }}>{pct}%</span>
-                            </div>
-                            <div className="progress-bar">
-                                <div className="progress-fill" style={{ width: `${pct}%` }} />
-                            </div>
-                        </div>
-                    );
-                })()}
+                                {/* Infos de Cartão ou Cheque */}
+                                {isCartao && (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            flexWrap: "wrap",
+                                            alignItems: "center",
+                                            justifyContent: "space-between",
+                                            gap: "0.5rem",
+                                            padding: "0.55rem 0.8rem",
+                                            borderRadius: "0.65rem",
+                                            background: "var(--violet-soft)",
+                                            border: "1px solid var(--violet-border)",
+                                            fontSize: "0.8rem",
+                                        }}
+                                    >
+                                        <span>
+                                            Retirada:{" "}
+                                            <strong className="mono">
+                                                {formatBRL(Number(emp.cartao_valor_retirada || 0), { hide: hideValues })}
+                                            </strong>{" "}
+                                            × {emp.cartao_quantidade_meses}m
+                                        </span>
+                                        {emp.cartao_senha && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setRevealedPasswords((prev) => ({ ...prev, [emp.id]: !prev[emp.id] }))
+                                                }
+                                                style={{
+                                                    display: "inline-flex",
+                                                    alignItems: "center",
+                                                    gap: "0.35rem",
+                                                    color: "var(--violet)",
+                                                    fontWeight: 700,
+                                                    cursor: "pointer",
+                                                }}
+                                            >
+                                                <span className="mono">{showPass ? emp.cartao_senha : "••••"}</span>
+                                                {showPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1px', background: 'var(--color-border)', border: '1px solid var(--color-border)', borderRadius: '8px', overflow: 'hidden', marginBottom: '16px' }}>
-                    <div style={{ background: 'var(--color-surface-1)', padding: '8px 12px' }}>
-                        <span style={{ fontSize: '0.7rem', color: 'var(--color-text-tertiary)', display: 'block', textTransform: 'uppercase' }}>Início</span>
-                        <span style={{ fontWeight: '500', fontSize: '0.9rem' }}>{startDateStr}</span>
-                    </div>
-                    <div style={{ background: 'var(--color-surface-1)', padding: '8px 12px' }}>
-                        <span style={{ fontSize: '0.7rem', color: 'var(--color-text-tertiary)', display: 'block', textTransform: 'uppercase' }}>Vencimento</span>
-                        <span style={{ fontWeight: '500', fontSize: '0.9rem' }}>{dueDateStr}</span>
-                    </div>
+                                {(emp.numero_cheque || emp.observacoes) && (
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", fontSize: "0.78rem", color: "var(--text-secondary)" }}>
+                                        {emp.numero_cheque && (
+                                            <span className="badge badge-neutral mono">
+                                                <FileCheck size={12} /> Cheque #{emp.numero_cheque}
+                                            </span>
+                                        )}
+                                        {emp.observacoes && <span>{emp.observacoes}</span>}
+                                    </div>
+                                )}
+
+                                {/* Progresso de Parcelas */}
+                                {summary.totalInstallmentsCount > 0 && (
+                                    <div>
+                                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.74rem", marginBottom: "0.3rem" }}>
+                                            <span className="text-secondary">
+                                                Parcelas: <strong className="mono text-primary">{summary.paidInstallmentsCount}/{summary.totalInstallmentsCount}</strong>
+                                            </span>
+                                            <span className="mono text-muted">{progressPct}%</span>
+                                        </div>
+                                        <div className="progress-bar">
+                                            <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Datas */}
+                                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                                    <span>Início: <span className="mono">{formatDateBR(emp.data_inicio)}</span></span>
+                                    <span>
+                                        {summary.isPaid ? "Quitado em:" : "Vencimento:"}{" "}
+                                        <span className="mono text-secondary">
+                                            {formatDateBR(summary.isPaid ? emp.data_pagamento : emp.data_fim)}
+                                        </span>
+                                    </span>
+                                </div>
+
+                                {/* Ações */}
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "auto" }}>
+                                    <Link href={`/loans/${emp.id}`} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
+                                        Detalhes <ArrowUpRight size={14} />
+                                    </Link>
+                                    {!summary.isPaid && (
+                                        <>
+                                            <Link href={`/loans/${emp.id}/edit`} className="btn btn-secondary btn-sm">
+                                                <Edit3 size={14} /> Editar
+                                            </Link>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFinishTarget(emp)}
+                                                className="btn btn-success btn-sm"
+                                            >
+                                                <CheckCircle2 size={14} /> Quitar
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            </article>
+                        );
+                    })}
                 </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    {!isPaid && (
-                        <button
-                            onClick={() => setShowPaidModal(true)}
-                            className="btn btn-primary"
-                            style={{ gridColumn: 'span 2', background: 'var(--color-success)', color: 'white', boxShadow: 'var(--shadow-sm)', padding: '0.8rem' }}
-                        >
-                            <CheckCircle size={18} style={{ marginRight: '6px' }} /> Marcar como Recebido e Finalizar
-                        </button>
-                    )}
-
-                    {isPaid && (
-                        <div
-                            style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '0.9rem', color: 'var(--color-text-tertiary)', background: 'var(--color-surface-2)', borderRadius: 'var(--radius-md)', fontWeight: '500', border: '1px dashed var(--color-border)', cursor: 'not-allowed', padding: '0.8rem' }}
-                        >
-                            <Lock size={16} /> Pago em {emprestimo.data_pagamento ? new Date(emprestimo.data_pagamento).toLocaleDateString('pt-BR') : '-'}
-                        </div>
-                    )}
-
-                    <Link
-                        href={`/loans/${emprestimo.id}/edit`}
-                        className="btn"
-                        style={{ background: 'var(--color-surface-2)', border: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                    >
-                        <Edit2 size={16} /> Editar Cliente
-                    </Link>
-
-                    <Link
-                        href={`/loans/${emprestimo.id}`}
-                        className="btn"
-                        style={{ background: 'var(--color-surface-2)', border: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                    >
-                        <Eye size={16} /> Ver Detalhes
-                    </Link>
-                </div>
-            </div>
+            )}
 
             <ConfirmationModal
-                isOpen={showPaidModal}
-                onClose={() => setShowPaidModal(false)}
-                onConfirm={handleMarkAsPaid}
-                title="Finalizar Empréstimo"
-                message={`Tem certeza que deseja marcar o empréstimo de ${emprestimo.cliente_nome} como recebido e finalizado?`}
-                confirmText="Finalizar e Arquivar"
-                variant="success"
+                isOpen={Boolean(finishTarget)}
+                onClose={() => setFinishTarget(null)}
+                title="Quitar Empréstimo"
+                description={`Confirmar recebimento integral e finalização do contrato de "${finishTarget?.cliente_nome || ""}"? Eventuais parcelas mensais em aberto também serão marcadas como pagas.`}
+                confirmText="Confirmar Quitação"
+                type="success"
+                onConfirm={async () => {
+                    if (!finishTarget) return;
+                    await marcarEmprestimoPago(finishTarget.id);
+                    setFinishTarget(null);
+                }}
             />
+
+            <NisCalendarModal isOpen={nisOpen} onClose={() => setNisOpen(false)} />
+            <LoanCalculatorModal isOpen={calcOpen} onClose={() => setCalcOpen(false)} />
         </div>
     );
 }

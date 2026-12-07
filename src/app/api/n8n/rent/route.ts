@@ -1,162 +1,195 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireN8nAuth, resolveAutomationUserId } from '@/lib/apiAuth';
+import { diffCalendarDays, formatDateBR, getNowBRT, getSafeDueDateStr } from '@/utils/dateBrt';
+import { roundMoney } from '@/utils/formatters';
 
 export async function GET(request: Request) {
-    const { searchParams } = new URL(request.url);
-    let status = searchParams.get('status'); // 'upcoming', 'overdue', ou 'today'
-    let daysAhead = parseInt(searchParams.get('days') || '3', 10);
-
-    // ✅ Suporte a status=today: tratar como upcoming + days=0
-    if (status === 'today') {
-        status = 'upcoming';
-        daysAhead = 0;
-    }
-
-    // ✅ Se days=0 sem status definido, tratar como today
-    if (daysAhead === 0 && !status) {
-        status = 'upcoming';
-    }
-
-    // ✅ Verificação de autenticação com null safety
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || authHeader !== `Bearer ${process.env.N8N_API_KEY}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authErr = requireN8nAuth(request);
+    if (authErr) return authErr;
 
     try {
-        // ✅ Usar data como STRING para comparação (evita problemas de timezone)
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const todayString = today.toISOString().split('T')[0]; // "2026-05-21"
+        const { searchParams } = new URL(request.url);
+        const statusFilter = searchParams.get('status') || 'all';
+        const rawDays = Number(searchParams.get('days') ?? 3);
+        const daysWindow = Number.isFinite(rawDays) && rawDays >= 0 ? Math.min(rawDays, 60) : 3;
+        const userId = resolveAutomationUserId(request);
 
-        const targetDate = new Date(today);
-        targetDate.setDate(targetDate.getDate() + daysAhead);
-        const targetDateString = targetDate.toISOString().split('T')[0];
+        const now = getNowBRT();
+        const todayStr = now.dateStr;
+        const currentYm = now.yearMonth;
 
-        const { data: imoveis, error } = await supabaseAdmin
-            .from('imoveis')
-            .select(`
-                *,
-                imoveis_pagamentos(*)
-            `)
-            .eq('ativo', true);
+        // 1. Buscar imóveis ativos
+        let propQuery = supabaseAdmin.from('imoveis').select('*').eq('ativo', true);
+        if (userId) propQuery = propQuery.eq('user_id', userId);
+        const { data: imoveis, error: propErr } = await propQuery;
+        if (propErr) throw propErr;
 
-        if (error) throw error;
+        // 2. Garantir que o mês atual exista em imoveis_pagamentos (server-side)
+        if (imoveis && imoveis.length > 0) {
+            const { data: currentMonthRows } = await supabaseAdmin
+                .from('imoveis_pagamentos')
+                .select('imovel_id')
+                .eq('mes_referencia', currentYm);
 
-        const results: any[] = [];
+            const existingSet = new Set((currentMonthRows || []).map((r) => r.imovel_id));
+            const missing = imoveis
+                .filter((im) => im.user_id && !existingSet.has(im.id))
+                .map((im) => ({
+                    imovel_id: im.id,
+                    user_id: im.user_id,
+                    mes_referencia: currentYm,
+                    status: 'pendente',
+                    valor: 0,
+                }));
+            if (missing.length > 0) {
+                await supabaseAdmin.from('imoveis_pagamentos').insert(missing);
+            }
+        }
 
-        imoveis.forEach(imovel => {
-            const pagamentosPendentes = imovel.imoveis_pagamentos?.filter((p: any) => p.status !== 'pago') || [];
+        // 3. Buscar pagamentos não pagos
+        let payQuery = supabaseAdmin
+            .from('imoveis_pagamentos')
+            .select('*, imovel:imoveis(*)')
+            .neq('status', 'pago');
+        if (userId) payQuery = payQuery.eq('user_id', userId);
 
-            pagamentosPendentes.forEach((p: any) => {
-                if (!p.mes_referencia) return;
+        const { data: pagamentos, error: payErr } = await payQuery;
+        if (payErr) throw payErr;
 
-                const [yearStr, monthStr] = p.mes_referencia.split('-');
-                const year = parseInt(yearStr, 10);
-                const month = parseInt(monthStr, 10) - 1;
-                const dueDate = new Date(year, month, imovel.dia_pagamento);
-                if (dueDate.getMonth() !== month) dueDate.setDate(0);
-                dueDate.setHours(0, 0, 0, 0);
+        const alerts: Array<Record<string, unknown>> = [];
 
-                // ✅ CORRIGIDO: Comparar STRINGS em formato YYYY-MM-DD
-                const dueDateString = dueDate.toISOString().split('T')[0];
+        for (const p of pagamentos || []) {
+            const imovel = p.imovel;
+            if (!imovel || !imovel.ativo) continue;
 
-                let isUpcoming = false;
-                if (daysAhead === 0) {
-                    // Exatamente hoje
-                    isUpcoming = dueDateString === todayString;
-                } else {
-                    // Próximos N dias
-                    isUpcoming = dueDateString > todayString && dueDateString <= targetDateString;
-                }
+            const [y, m] = String(p.mes_referencia).slice(0, 7).split('-').map(Number);
+            if (!y || !m) continue;
 
-                const isOverdue = dueDateString < todayString;
+            const dueDay = Number(imovel.dia_pagamento) || 10;
+            const dueDateStr = getSafeDueDateStr(y, m, dueDay);
+            const diffDays = diffCalendarDays(todayStr, dueDateStr);
 
-                if ((status === 'upcoming' && isUpcoming) || (status === 'overdue' && isOverdue)) {
-                    results.push({
-                        event: status === 'upcoming' ? 'rent.upcoming' : 'rent.overdue',
-                        imovel_id: imovel.id,
-                        pagamento_id: p.id,
-                        locatario_nome: imovel.cliente_nome || 'Não informado',
-                        imovel_nome: imovel.nome,
-                        telefone: imovel.telefone,
-                        valor_aluguel: imovel.valor_aluguel,
-                        data_vencimento: dueDateString,
-                        mes_referencia: p.mes_referencia,
-                        dias_atraso: isOverdue ? Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)) : 0,
-                        dias_faltantes: isUpcoming ? Math.ceil((dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 0
-                    });
-                }
+            let alertType: 'overdue' | 'today' | 'upcoming' | null = null;
+            if (diffDays < 0) alertType = 'overdue';
+            else if (diffDays === 0) alertType = 'today';
+            else if (diffDays <= daysWindow) alertType = 'upcoming';
+
+            if (!alertType) continue;
+            if (statusFilter !== 'all' && statusFilter !== alertType) continue;
+
+            const valorAluguel = roundMoney(Number(imovel.valor_aluguel) || 0);
+            const locatario = imovel.cliente_nome || 'Não informado';
+
+            alerts.push({
+                pagamento_id: p.id,
+                imovel_id: imovel.id,
+                imovel_nome: imovel.nome,
+                locatario_nome: locatario,
+                inquilino: locatario,
+                telefone: imovel.telefone || '',
+                valor: valorAluguel,
+                valor_aluguel: valorAluguel,
+                mes_referencia: p.mes_referencia,
+                data_vencimento: dueDateStr,
+                data_vencimento_br: formatDateBR(dueDateStr),
+                dias_diferenca: diffDays,
+                tipo_alerta: alertType,
+                comando_confirmacao: `pago:${p.id}:aluguel`,
             });
+        }
+
+        alerts.sort((a, b) => Number(a.dias_diferenca) - Number(b.dias_diferenca));
+
+        return NextResponse.json({
+            success: true,
+            date_brt: todayStr,
+            count: alerts.length,
+            alerts,
+            data: alerts,
         });
-
-        // ✅ Ordenar por data_vencimento (crescente) e depois por locatario_nome (alfabético)
-        results.sort((a, b) => {
-            const dateComp = a.data_vencimento.localeCompare(b.data_vencimento);
-            if (dateComp !== 0) return dateComp;
-            return a.locatario_nome.localeCompare(b.locatario_nome);
-        });
-
-        return NextResponse.json({ success: true, count: results.length, data: results });
-
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in GET /api/n8n/rent:', err);
+        return NextResponse.json({ error: 'Falha ao consultar aluguéis.' }, { status: 500 });
     }
 }
 
 export async function POST(request: Request) {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || authHeader !== `Bearer ${process.env.N8N_API_KEY}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authErr = requireN8nAuth(request);
+    if (authErr) return authErr;
 
     try {
         const body = await request.json();
-        let { pagamento_id, imovel_id, command, text, message: inputMsg } = body;
+        let pagamentoId: string | null = body.pagamento_id || body.id || null;
+        const imovelId: string | null = body.imovel_id || null;
 
-        const rawCmd = command || text || inputMsg || (typeof body === 'string' ? body : '');
-        if (typeof rawCmd === 'string' && rawCmd.startsWith('pago:')) {
-            const parts = rawCmd.split(':');
-            if (parts.length >= 2) {
-                pagamento_id = parts[1];
-            }
+        if (!pagamentoId && typeof body.comando === 'string' && body.comando.toLowerCase().startsWith('pago:')) {
+            const parts = body.comando.split(':');
+            pagamentoId = parts[1]?.trim() || null;
         }
 
-        const targetId = pagamento_id || imovel_id || body.id;
+        const now = getNowBRT();
 
-        if (!targetId) {
-            return NextResponse.json({ error: 'ID do pagamento de aluguel é obrigatório' }, { status: 400 });
+        let targetPayment: {
+            id: string;
+            imovel_id: string;
+            mes_referencia: string;
+            imovel?: { nome?: string; valor_aluguel?: number; cliente_nome?: string };
+        } | null = null;
+
+        if (pagamentoId) {
+            const { data } = await supabaseAdmin
+                .from('imoveis_pagamentos')
+                .select('*, imovel:imoveis(*)')
+                .eq('id', pagamentoId)
+                .maybeSingle();
+            targetPayment = data;
+        } else if (imovelId) {
+            const { data } = await supabaseAdmin
+                .from('imoveis_pagamentos')
+                .select('*, imovel:imoveis(*)')
+                .eq('imovel_id', imovelId)
+                .neq('status', 'pago')
+                .order('mes_referencia', { ascending: true })
+                .limit(1)
+                .maybeSingle();
+            targetPayment = data;
         }
 
-        const { data: pag, error: pErr } = await supabaseAdmin
+        if (!targetPayment) {
+            return NextResponse.json({ error: 'Pagamento de aluguel não encontrado.' }, { status: 404 });
+        }
+
+        const valorPago =
+            body.valor !== undefined && Number(body.valor) > 0
+                ? roundMoney(Number(body.valor))
+                : roundMoney(Number(targetPayment.imovel?.valor_aluguel || 0));
+
+        const paidIso = new Date().toISOString();
+
+        const { error: updErr } = await supabaseAdmin
             .from('imoveis_pagamentos')
-            .update({ status: 'pago', pago_em: new Date().toISOString() })
-            .eq('id', targetId)
-            .select('*, imovel:imoveis(*)')
-            .single();
+            .update({
+                status: 'pago',
+                pago_em: paidIso,
+                valor: valorPago,
+            })
+            .eq('id', targetPayment.id);
 
-        if (pErr) throw pErr;
-
-        const clientName = pag.imovel?.cliente_nome || 'N/A';
-        const imovelNome = pag.imovel?.nome || '';
-        const now = new Date();
-        const dateStr = now.toLocaleDateString('pt-BR');
-        const timeStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-
-        const formattedMsg = `✅ Pagamento de Aluguel Confirmado!\n\n👤 Cliente: ${clientName}\n🏠 Imóvel: ${imovelNome}\n💳 Valor: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(pag.valor || pag.imovel?.valor_aluguel || 0)}\n📅 Data: ${dateStr}\n⏰ Hora: ${timeStr}`;
+        if (updErr) throw updErr;
 
         return NextResponse.json({
             success: true,
-            cliente_nome: clientName,
-            imovel_nome: imovelNome,
-            valor: pag.valor || pag.imovel?.valor_aluguel || 0,
-            tipo: 'pagamento_aluguel',
-            data: dateStr,
-            hora: timeStr,
-            message: formattedMsg,
-            data_record: pag
+            pagamento_id: targetPayment.id,
+            imovel_nome: targetPayment.imovel?.nome || 'Imóvel',
+            locatario_nome: targetPayment.imovel?.cliente_nome || '',
+            valor_pago: valorPago,
+            mes_referencia: targetPayment.mes_referencia,
+            pago_em_brt: `${formatDateBR(now.dateStr)} ${now.timeStr}`,
+            message: `✅ Aluguel de *${targetPayment.imovel?.nome || 'Imóvel'}* (${targetPayment.mes_referencia}) marcado como PAGO (*R$ ${valorPago.toFixed(2).replace('.', ',')}*).`,
         });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in POST /api/n8n/rent:', err);
+        return NextResponse.json({ error: 'Falha ao confirmar pagamento de aluguel.' }, { status: 500 });
     }
 }

@@ -1,116 +1,273 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireN8nAuth, resolveAutomationUserId } from '@/lib/apiAuth';
+import { evaluateCapitalPortfolio } from '@/services/capitalService';
+import { addMonthsYm, formatMonthYearBR, getBRTMonthBoundsISO, getNowBRT } from '@/utils/dateBrt';
+import { formatBRL, roundMoney } from '@/utils/formatters';
 
-export const dynamic = 'force-dynamic';
+interface MonthlyMetrics {
+    month: string;
+    month_label: string;
+    imoveis_ativos_qtd: number;
+    imoveis_pagos_qtd: number;
+    imoveis_inadimplentes_qtd: number;
+    receita_alugueis: number;
+    gastos_casas: number;
+    gastos_por_categoria: Record<string, number>;
+    lucro_casas: number;
+    cheques_quitados: number;
+    juros_mensais: number;
+    juros_quitados_unicos: number;
+    lucro_juros: number;
+    capital_retornado: number;
+    capital_patrimonio_liquido: number;
+    capital_lucro_acumulado: number;
+    lucro_total: number;
+}
+
+async function computeMonthMetrics(targetYm: string, userId: string | null): Promise<MonthlyMetrics> {
+    const bounds = getBRTMonthBoundsISO(targetYm);
+
+    let propsQuery = supabaseAdmin.from('imoveis').select('id, valor_aluguel').eq('ativo', true);
+    let rentQuery = supabaseAdmin
+        .from('imoveis_pagamentos')
+        .select('imovel_id, status, valor, imovel:imoveis(valor_aluguel)')
+        .eq('mes_referencia', targetYm);
+    let expQuery = supabaseAdmin
+        .from('imoveis_gastos')
+        .select('valor, categoria')
+        .gte('mes_ref', bounds.startDate)
+        .lte('mes_ref', bounds.endDate);
+    let monthlyLoansQuery = supabaseAdmin
+        .from('emprestimo_meses')
+        .select('valor_juros, pago_em, mes_referencia')
+        .eq('pago', true);
+    let paidLoansQuery = supabaseAdmin
+        .from('emprestimos')
+        .select('valor_emprestado, juros_total_contratado, cobranca_mensal, tipo, data_pagamento')
+        .eq('status', 'pago')
+        .gte('data_pagamento', bounds.startIso)
+        .lte('data_pagamento', bounds.endIso);
+
+    if (userId) {
+        propsQuery = propsQuery.eq('user_id', userId);
+        rentQuery = rentQuery.eq('user_id', userId);
+        expQuery = expQuery.eq('user_id', userId);
+        monthlyLoansQuery = monthlyLoansQuery.eq('user_id', userId);
+        paidLoansQuery = paidLoansQuery.eq('user_id', userId);
+    }
+
+    const [propsRes, rentRes, expRes, monthlyRes, paidLoansRes, capitalCtx] = await Promise.all([
+        propsQuery,
+        rentQuery,
+        expQuery,
+        monthlyLoansQuery,
+        paidLoansQuery,
+        evaluateCapitalPortfolio({ userId, targetDate: bounds.endDate }),
+    ]);
+
+    if (propsRes.error) throw propsRes.error;
+    if (rentRes.error) throw rentRes.error;
+    if (expRes.error) throw expRes.error;
+    if (monthlyRes.error) throw monthlyRes.error;
+    if (paidLoansRes.error) throw paidLoansRes.error;
+
+    const activeProps = propsRes.data || [];
+    const rentRows = rentRes.data || [];
+    const paidRentRows = rentRows.filter((r) => r.status === 'pago');
+    const unpaidRentRows = rentRows.filter((r) => r.status !== 'pago');
+
+    const receitaAlugueis = roundMoney(
+        paidRentRows.reduce((acc, row: { valor?: number | null; imovel?: { valor_aluguel?: number } | { valor_aluguel?: number }[] | null }) => {
+            const im = Array.isArray(row.imovel) ? row.imovel[0] : row.imovel;
+            const val = Number(row.valor) > 0 ? Number(row.valor) : Number(im?.valor_aluguel || 0);
+            return acc + val;
+        }, 0)
+    );
+
+    const gastosPorCategoria: Record<string, number> = {};
+    let gastosCasas = 0;
+    for (const row of expRes.data || []) {
+        const val = Number(row.valor) || 0;
+        const cat = String(row.categoria || 'Manutenção');
+        gastosCasas += val;
+        gastosPorCategoria[cat] = roundMoney((gastosPorCategoria[cat] || 0) + val);
+    }
+    gastosCasas = roundMoney(gastosCasas);
+    const lucroCasas = roundMoney(receitaAlugueis - gastosCasas);
+
+    const jurosMensais = roundMoney(
+        (monthlyRes.data || [])
+            .filter((row: { pago_em?: string | null; mes_referencia?: string }) => {
+                if (row.pago_em) {
+                    const ymBrt = new Intl.DateTimeFormat('en-CA', {
+                        timeZone: 'America/Sao_Paulo',
+                        year: 'numeric',
+                        month: '2-digit',
+                    }).format(new Date(row.pago_em));
+                    return ymBrt === targetYm;
+                }
+                return String(row.mes_referencia).slice(0, 7) === targetYm;
+            })
+            .reduce((acc, row: { valor_juros?: number }) => acc + (Number(row.valor_juros) || 0), 0)
+    );
+
+    let jurosQuitadosUnicos = 0;
+    let capitalRetornado = 0;
+    const paidLoansList = paidLoansRes.data || [];
+    for (const loan of paidLoansList) {
+        capitalRetornado += Number(loan.valor_emprestado) || 0;
+        if (!loan.cobranca_mensal && loan.tipo !== 'cartao') {
+            jurosQuitadosUnicos += Number(loan.juros_total_contratado) || 0;
+        }
+    }
+    jurosQuitadosUnicos = roundMoney(jurosQuitadosUnicos);
+    capitalRetornado = roundMoney(capitalRetornado);
+
+    const lucroJuros = roundMoney(jurosMensais + jurosQuitadosUnicos);
+    const lucroTotal = roundMoney(lucroCasas + lucroJuros);
+
+    return {
+        month: targetYm,
+        month_label: formatMonthYearBR(targetYm),
+        imoveis_ativos_qtd: activeProps.length,
+        imoveis_pagos_qtd: paidRentRows.length,
+        imoveis_inadimplentes_qtd: unpaidRentRows.length,
+        receita_alugueis: receitaAlugueis,
+        gastos_casas: gastosCasas,
+        gastos_por_categoria: gastosPorCategoria,
+        lucro_casas: lucroCasas,
+        cheques_quitados: paidLoansList.length,
+        juros_mensais: jurosMensais,
+        juros_quitados_unicos: jurosQuitadosUnicos,
+        lucro_juros: lucroJuros,
+        capital_retornado: capitalRetornado,
+        capital_patrimonio_liquido: capitalCtx.summary.total_net_balance,
+        capital_lucro_acumulado: capitalCtx.summary.total_accumulated_yield_net,
+        lucro_total: lucroTotal,
+    };
+}
+
+function pctChange(current: number, previous: number): number | null {
+    if (previous === 0) return current === 0 ? 0 : null;
+    return roundMoney(((current - previous) / Math.abs(previous)) * 100);
+}
 
 export async function GET(request: Request) {
+    const authErr = requireN8nAuth(request);
+    if (authErr) return authErr;
+
     try {
         const { searchParams } = new URL(request.url);
-        // Default to previous month if no date is provided
-        // This handles running on the 1st of the month for the previous month's data
-        let targetMonthStr = searchParams.get('month'); // YYYY-MM
-        
-        let firstDay: Date;
-        let lastDay: Date;
-        let monthLabel = '';
+        const now = getNowBRT();
+        const monthParam = searchParams.get('month');
+        const targetYm =
+            monthParam && /^\d{4}-\d{2}$/.test(monthParam)
+                ? monthParam
+                : addMonthsYm(now.yearMonth, -1);
+        const prevYm = addMonthsYm(targetYm, -1);
+        const userId = resolveAutomationUserId(request);
 
-        if (targetMonthStr) {
-            const [year, month] = targetMonthStr.split('-');
-            firstDay = new Date(parseInt(year), parseInt(month) - 1, 1);
-            lastDay = new Date(parseInt(year), parseInt(month), 0, 23, 59, 59, 999);
-            monthLabel = `${month}/${year}`;
-        } else {
-            const now = new Date();
-            // Go back one month
-            firstDay = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-            lastDay = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-            
-            const m = (firstDay.getMonth() + 1).toString().padStart(2, '0');
-            const y = firstDay.getFullYear();
-            monthLabel = `${m}/${y}`;
-        }
+        // Calcula mês alvo e mês anterior em paralelo para comparativo MoM real!
+        const [cur, prev] = await Promise.all([
+            computeMonthMetrics(targetYm, userId),
+            computeMonthMetrics(prevYm, userId),
+        ]);
 
-        const firstDayIso = firstDay.toISOString();
-        const lastDayIso = lastDay.toISOString();
+        const comparativo = {
+            mes_anterior: prevYm,
+            mes_anterior_label: prev.month_label,
+            lucro_total_anterior: prev.lucro_total,
+            lucro_total_diff: roundMoney(cur.lucro_total - prev.lucro_total),
+            lucro_total_pct: pctChange(cur.lucro_total, prev.lucro_total),
+            lucro_casas_pct: pctChange(cur.lucro_casas, prev.lucro_casas),
+            lucro_juros_pct: pctChange(cur.lucro_juros, prev.lucro_juros),
+            gastos_casas_pct: pctChange(cur.gastos_casas, prev.gastos_casas),
+            capital_evolucao: roundMoney(cur.capital_patrimonio_liquido - prev.capital_patrimonio_liquido),
+        };
 
-        // 1. Aluguéis Recebidos no mês
-        const { data: alugueis, error: errAlugueis } = await supabaseAdmin
-            .from('imoveis_pagamentos')
-            .select('valor')
-            .eq('status', 'pago')
-            .gte('pago_em', firstDayIso)
-            .lte('pago_em', lastDayIso);
+        const momTag =
+            comparativo.lucro_total_pct !== null
+                ? ` (${comparativo.lucro_total_pct >= 0 ? '+' : ''}${comparativo.lucro_total_pct.toFixed(1).replace('.', ',')}% vs ${prev.month_label.split(' ')[0]})`
+                : '';
 
-        if (errAlugueis) console.error(errAlugueis);
-        const totalAlugueis = alugueis?.reduce((acc, curr) => acc + (curr.valor || 0), 0) || 0;
+        const catLines = Object.entries(cur.gastos_por_categoria)
+            .sort((a, b) => b[1] - a[1])
+            .map(([cat, val]) => `   • ${cat}: ${formatBRL(val)}`)
+            .join('\n');
 
-        // 2. Gastos com Casas no mês
-        const { data: gastos, error: errGastos } = await supabaseAdmin
-            .from('imoveis_gastos')
-            .select('valor')
-            .gte('created_at', firstDayIso)
-            .lte('created_at', lastDayIso);
+        const whatsappMessage = [
+            `📊 *FECHAMENTO MENSAL — ${cur.month_label.toUpperCase()}*`,
+            ``,
+            `🏠 *IMÓVEIS (${cur.imoveis_pagos_qtd}/${cur.imoveis_ativos_qtd} pagos)*`,
+            `• Recebido: ${formatBRL(cur.receita_alugueis)}`,
+            `• Gastos: -${formatBRL(cur.gastos_casas)}`,
+            catLines || null,
+            `• *Lucro Líquido Casas:* ${formatBRL(cur.lucro_casas)}`,
+            cur.imoveis_inadimplentes_qtd > 0 ? `• ⚠️ Pendentes/Atrasados: ${cur.imoveis_inadimplentes_qtd}` : null,
+            ``,
+            `💸 *EMPRÉSTIMOS & CARTÃO NIS*`,
+            `• Contratos Quitados: ${cur.cheques_quitados}`,
+            `• Capital Retornado: ${formatBRL(cur.capital_retornado)}`,
+            `• Juros Mensais/NIS: ${formatBRL(cur.juros_mensais)}`,
+            `• Juros Quitação Única: ${formatBRL(cur.juros_quitados_unicos)}`,
+            `• *Lucro de Juros:* ${formatBRL(cur.lucro_juros)}`,
+            ``,
+            `🏦 *CAPITAL (RENDA FIXA CDI)*`,
+            `• Patrimônio Líquido: *${formatBRL(cur.capital_patrimonio_liquido)}*`,
+            `• Evolução vs Mês Ant.: ${formatBRL(comparativo.capital_evolucao, { showSign: true })}`,
+            ``,
+            `💎 *LUCRO OPERACIONAL DO MÊS:* *${formatBRL(cur.lucro_total)}*${momTag}`,
+        ]
+            .filter(Boolean)
+            .join('\n');
 
-        if (errGastos) console.error(errGastos);
-        const totalGastos = gastos?.reduce((acc, curr) => acc + (curr.valor || 0), 0) || 0;
-
-        // 3. Juros Mensais (EmprestimoMes) pagos no mês
-        const { data: jurosMensais, error: errJuros } = await supabaseAdmin
-            .from('emprestimo_meses')
-            .select('valor_juros')
-            .eq('pago', true);
-
-        if (errJuros) console.error(errJuros);
-        const totalJurosMensais = jurosMensais?.reduce((acc, curr) => acc + (curr.valor_juros || 0), 0) || 0;
-
-        // 4. Empréstimos finalizados no mês (Juros Garantido Final e Devolução de Capital)
-        const { data: emprestimos, error: errEmprestimos } = await supabaseAdmin
-            .from('emprestimos')
-            .select('valor_emprestado, juros_total_contratado')
-            .eq('status', 'pago')
-            .gte('data_pagamento', firstDayIso)
-            .lte('data_pagamento', lastDayIso);
-
-        if (errEmprestimos) console.error(errEmprestimos);
-        const chequesQuitados = emprestimos?.length || 0;
-        const totalJurosFinais = emprestimos?.reduce((acc, curr) => acc + (curr.juros_total_contratado || 0), 0) || 0;
-        const capitalRetornado = emprestimos?.reduce((acc, curr) => acc + (curr.valor_emprestado || 0), 0) || 0;
-
-        // Formatação
-        const formatBrl = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
-
-        const lucroCasas = totalAlugueis - totalGastos;
-        const lucroJuros = totalJurosMensais + totalJurosFinais;
-        const lucroTotal = lucroCasas + lucroJuros;
+        // Linhas prontas para Convert to File (CSV/XLSX) no n8n
+        const csvRows = [
+            { Categoria: 'Imóveis', Indicador: 'Aluguéis Recebidos', Valor_Atual: cur.receita_alugueis, Valor_Mes_Anterior: prev.receita_alugueis },
+            { Categoria: 'Imóveis', Indicador: 'Gastos Manutenção/Taxas', Valor_Atual: -cur.gastos_casas, Valor_Mes_Anterior: -prev.gastos_casas },
+            { Categoria: 'Imóveis', Indicador: 'Lucro Líquido Imóveis', Valor_Atual: cur.lucro_casas, Valor_Mes_Anterior: prev.lucro_casas },
+            { Categoria: 'Empréstimos', Indicador: 'Juros Mensais / Cartão NIS', Valor_Atual: cur.juros_mensais, Valor_Mes_Anterior: prev.juros_mensais },
+            { Categoria: 'Empréstimos', Indicador: 'Juros Quitação Única', Valor_Atual: cur.juros_quitados_unicos, Valor_Mes_Anterior: prev.juros_quitados_unicos },
+            { Categoria: 'Empréstimos', Indicador: 'Capital Retornado', Valor_Atual: cur.capital_retornado, Valor_Mes_Anterior: prev.capital_retornado },
+            { Categoria: 'Capital CDI', Indicador: 'Patrimônio Líquido Final', Valor_Atual: cur.capital_patrimonio_liquido, Valor_Mes_Anterior: prev.capital_patrimonio_liquido },
+            { Categoria: 'Consolidado', Indicador: 'Lucro Operacional Total', Valor_Atual: cur.lucro_total, Valor_Mes_Anterior: prev.lucro_total },
+        ];
 
         return NextResponse.json({
             success: true,
-            mes: monthLabel,
+            mes: cur.month_label,
+            ...cur,
+            comparativo_mes_anterior: comparativo,
+            // Blocos legados mantidos para 100% retrocompatibilidade com workflow atual
             dados: {
-                alugueis_recebidos: totalAlugueis,
-                gastos_casas: totalGastos,
-                lucro_casas: lucroCasas,
-                cheques_quitados: chequesQuitados,
-                capital_retornado: capitalRetornado,
-                juros_mensais_pagos: totalJurosMensais,
-                juros_finais_pagos: totalJurosFinais,
-                lucro_juros: lucroJuros,
-                lucro_total: lucroTotal
+                alugueis_recebidos: cur.receita_alugueis,
+                gastos_casas: cur.gastos_casas,
+                lucro_casas: cur.lucro_casas,
+                cheques_quitados: cur.cheques_quitados,
+                capital_retornado: cur.capital_retornado,
+                juros_mensais_pagos: cur.juros_mensais,
+                juros_finais_pagos: cur.juros_quitados_unicos,
+                lucro_juros: cur.lucro_juros,
+                lucro_total: cur.lucro_total,
+                capital_patrimonio_liquido: cur.capital_patrimonio_liquido,
             },
             formatado: {
-                alugueis_recebidos: formatBrl(totalAlugueis),
-                gastos_casas: formatBrl(totalGastos),
-                lucro_casas: formatBrl(lucroCasas),
-                capital_retornado: formatBrl(capitalRetornado),
-                juros_mensais_pagos: formatBrl(totalJurosMensais),
-                juros_finais_pagos: formatBrl(totalJurosFinais),
-                lucro_juros: formatBrl(lucroJuros),
-                lucro_total: formatBrl(lucroTotal)
-            }
+                alugueis_recebidos: formatBRL(cur.receita_alugueis),
+                gastos_casas: formatBRL(cur.gastos_casas),
+                lucro_casas: formatBRL(cur.lucro_casas),
+                capital_retornado: formatBRL(cur.capital_retornado),
+                juros_mensais_pagos: formatBRL(cur.juros_mensais),
+                juros_finais_pagos: formatBRL(cur.juros_quitados_unicos),
+                lucro_juros: formatBRL(cur.lucro_juros),
+                lucro_total: formatBRL(cur.lucro_total),
+                capital_patrimonio_liquido: formatBRL(cur.capital_patrimonio_liquido),
+            },
+            csv_rows: csvRows,
+            message: whatsappMessage,
         });
-
-    } catch (error) {
-        console.error("Error generating monthly report:", error);
-        return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    } catch (err) {
+        console.error('Error in GET /api/n8n/reports/monthly:', err);
+        return NextResponse.json({ error: 'Falha ao gerar fechamento mensal.' }, { status: 500 });
     }
 }

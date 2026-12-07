@@ -1,85 +1,97 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireAuthenticatedUser } from '@/lib/apiAuth';
+import { buildUserScopeOr } from '@/services/capitalService';
+import { getTodayBRT } from '@/utils/dateBrt';
+import { RoundingEngine } from '@/engine/roundingEngine';
 
-export async function GET() {
+export async function GET(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
-        const { data: lots, error } = await supabaseAdmin
+        const { data, error } = await supabaseAdmin
             .from('investment_lots')
-            .select(`
-                *,
-                rule_version:product_rule_versions (
-                    *,
-                    product:products (
-                        *,
-                        bank:banks (*)
-                    ),
-                    tax_rules_config (*)
-                )
-            `)
+            .select('*')
+            .or(buildUserScopeOr(auth.user.id))
             .order('deposit_date', { ascending: false });
 
         if (error) throw error;
-        return NextResponse.json({ success: true, lots });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ lots: data || [] });
+    } catch (err) {
+        console.error('Error in GET /api/capital/lots:', err);
+        return NextResponse.json({ error: 'Falha ao listar lotes.' }, { status: 500 });
     }
 }
 
 export async function POST(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const body = await request.json();
-        const { product_rule_version_id, deposit_date, initial_principal, notes } = body;
+        const ruleVersionId = String(body.product_rule_version_id || '').trim();
+        const principal = RoundingEngine.round(Number(body.initial_principal ?? body.amount), 2);
+        const depositDate = String(body.deposit_date || getTodayBRT()).slice(0, 10);
+        const notes = body.notes ? String(body.notes).trim().slice(0, 300) : null;
 
-        if (!product_rule_version_id || !initial_principal) {
-            return NextResponse.json({ error: 'product_rule_version_id e initial_principal são obrigatórios' }, { status: 400 });
+        if (!ruleVersionId) {
+            return NextResponse.json({ error: 'Selecione o produto/instituição do aporte.' }, { status: 400 });
+        }
+        if (!Number.isFinite(principal) || principal <= 0) {
+            return NextResponse.json({ error: 'Valor do aporte deve ser maior que zero.' }, { status: 400 });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(depositDate)) {
+            return NextResponse.json({ error: 'Data do aporte inválida.' }, { status: 400 });
         }
 
-        const principal = parseFloat(initial_principal);
-        // Ensure clean date string without timezone degradation (e.g. 2026-07-17T12:00:00.000Z)
-        const depDate = deposit_date ? `${deposit_date.split('T')[0]}T12:00:00.000Z` : new Date().toISOString();
-
-        // Fixed demo user ID for single-tenant / local mode
-        const userId = '00000000-0000-0000-0000-000000000000';
-
-        const { data: lot, error } = await supabaseAdmin
+        const { data, error } = await supabaseAdmin
             .from('investment_lots')
             .insert({
-                user_id: userId,
-                product_rule_version_id,
-                deposit_date: depDate,
+                user_id: auth.user.id,
+                product_rule_version_id: ruleVersionId,
+                deposit_date: depositDate,
                 initial_principal: principal,
                 current_balance: principal,
                 status: 'ACTIVE',
-                notes: notes ? notes.trim() : null
+                notes,
             })
             .select()
             .single();
 
         if (error) throw error;
-
-        return NextResponse.json({ success: true, lot });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ lot: data }, { status: 201 });
+    } catch (err) {
+        console.error('Error in POST /api/capital/lots:', err);
+        return NextResponse.json({ error: 'Falha ao registrar aporte.' }, { status: 500 });
     }
 }
 
 export async function DELETE(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const { searchParams } = new URL(request.url);
         const id = searchParams.get('id');
-
         if (!id) {
-            return NextResponse.json({ error: 'ID do lote é obrigatório' }, { status: 400 });
+            return NextResponse.json({ error: 'ID do lote ausente.' }, { status: 400 });
         }
+
+        // Remove registros filhos antes de apagar o lote (evita erro de FK)
+        await supabaseAdmin.from('daily_snapshots').delete().eq('lot_id', id);
+        await supabaseAdmin.from('withdrawals').delete().eq('lot_id', id);
 
         const { error } = await supabaseAdmin
             .from('investment_lots')
             .delete()
-            .eq('id', id);
+            .eq('id', id)
+            .or(buildUserScopeOr(auth.user.id));
 
         if (error) throw error;
         return NextResponse.json({ success: true });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in DELETE /api/capital/lots:', err);
+        return NextResponse.json({ error: 'Falha ao excluir lote.' }, { status: 500 });
     }
 }

@@ -1,19 +1,8 @@
-
-// CACHE_NAME_REMOVED_DUE_TO_NO_CACHE_STRATEGY
-
-self.addEventListener('install', () => {
-    // Force waiting service worker to become active immediately
+// Minimal lifecycle-only Service Worker (evita overhead de fetch handler no-op)
+self.addEventListener("install", () => {
     self.skipWaiting();
 });
 
-self.addEventListener('activate', (event) => {
-    // Claim clients immediately to control the page as soon as possible
+self.addEventListener("activate", (event) => {
     event.waitUntil(self.clients.claim());
-});
-
-self.addEventListener('fetch', () => {
-    // NETWORK ONLY STRATEGY
-    // We intentionally do NOT cache anything to avoid issues with Supabase/API.
-    // The mere presence of this fetch handler satisfies PWA installability criteria.
-    return;
 });

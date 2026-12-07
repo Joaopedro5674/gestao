@@ -1,10 +1,9 @@
 {
-  "name": "teste",
-  "version": "0.1.0",
+  "name": "gestao-patrimonial",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "dev:webpack": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

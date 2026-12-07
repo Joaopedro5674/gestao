@@ -1,379 +1,153 @@
-.container {
-    padding: 1rem;
-    padding-bottom: 100px;
-    max-width: 800px;
-    margin: 0 auto;
+.layoutGrid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
 }
 
-.headerTitle {
-    font-size: 1.5rem;
-    font-weight: 700;
-    margin-bottom: 1.5rem;
-    color: var(--color-text-primary);
+@media (min-width: 980px) {
+    .layoutGrid {
+        grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.85fr);
+        align-items: start;
+    }
 }
 
-.headerCards {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
-    margin-bottom: 2rem;
-}
-
-.card {
-    background: var(--color-surface-1);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    padding: 1rem;
-    flex: 1 1 calc(33.333% - 1rem);
-    min-width: 130px;
-    box-shadow: var(--shadow-sm);
-}
-
-.cardTitle {
-    font-size: 0.85rem;
-    color: var(--color-text-secondary);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
-.cardValue {
-    font-size: 1.75rem;
-    font-weight: 800;
-    margin-top: 0.5rem;
-}
-
-.cardValueRed { color: var(--color-danger); }
-.cardValueYellow { color: var(--color-warning); }
-.cardValueBlue { color: var(--color-primary); }
-
-.calendarContainer {
-    background: var(--color-surface-1);
-    border: 1px solid var(--color-border);
+.calendarCard {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
     border-radius: var(--radius-lg);
-    padding: 1.5rem;
-    box-shadow: var(--shadow-md);
-    margin-bottom: 2rem;
+    padding: 1.25rem;
 }
 
-.calendarControls {
+.monthBar {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 1.5rem;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
 }
 
 .monthTitle {
-    font-size: 1.25rem;
+    font-size: 1.1rem;
     font-weight: 700;
     text-transform: capitalize;
 }
 
-.navButtons {
-    display: flex;
-    gap: 0.5rem;
-}
-
-.btnIcon {
-    background: var(--color-surface-2);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    padding: 0.5rem;
-    cursor: pointer;
-    color: var(--color-text-primary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s;
-}
-
-.btnIcon:hover {
-    background: var(--color-surface-elevated);
-    border-color: var(--color-primary);
-}
-
-.btnToday {
-    background: var(--color-surface-2);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    padding: 0.5rem 1rem;
-    font-weight: 600;
-    font-size: 0.85rem;
-    cursor: pointer;
-    color: var(--color-text-primary);
-    transition: all 0.2s;
-}
-
-.btnToday:hover {
-    background: var(--color-surface-elevated);
-    border-color: var(--color-primary);
-}
-
-.weekdaysGrid {
+.weekdays {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    margin-bottom: 0.5rem;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.35rem;
+    margin-bottom: 0.45rem;
 }
 
 .weekday {
     text-align: center;
-    font-size: 0.75rem;
+    font-size: 0.7rem;
     font-weight: 700;
-    color: var(--color-text-secondary);
     text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    padding: 0.25rem 0;
 }
 
 .daysGrid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.35rem;
 }
+
 .dayCell {
-    min-height: 52px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    padding: 4px;
-    cursor: pointer;
+    min-height: 58px;
+    padding: 0.4rem 0.3rem;
+    border-radius: 0.7rem;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-subtle);
     display: flex;
     flex-direction: column;
-    background: var(--color-surface-2);
-    transition: all 0.2s;
-    position: relative;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: all 0.16s ease;
 }
 
 .dayCell:hover {
-    border-color: var(--color-border-hover);
-    background: var(--color-surface-elevated);
+    border-color: var(--border-strong);
+    background: var(--bg-surface-elevated);
 }
 
-.dayCellActive {
-    border-color: var(--color-primary);
-    background: rgba(59, 130, 246, 0.1);
+.dayEmpty {
+    min-height: 58px;
+    border-radius: 0.7rem;
+    background: transparent;
+    border: 1px solid transparent;
 }
 
-.dayCellEmpty {
-    visibility: hidden;
+.dayToday {
+    border-color: var(--accent-border);
+    background: rgba(99, 102, 241, 0.1);
 }
 
-.dayNumber {
-    font-size: 0.85rem;
-    font-weight: 600;
-    margin-left: 2px;
+.daySelected {
+    border-color: var(--accent-hover);
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
 }
 
-.todayNumber {
-    color: var(--color-primary);
-    background: rgba(59, 130, 246, 0.2);
-    border-radius: 4px;
-    padding: 0 4px;
-    display: inline-block;
+.dayNum {
+    font-family: var(--font-mono), monospace;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-primary);
 }
 
-.eventsContainer {
+.dotsRow {
     display: flex;
-    gap: 3px;
-    justify-content: flex-start;
     align-items: center;
+    justify-content: center;
+    gap: 3px;
     flex-wrap: wrap;
-    margin-top: auto;
-    padding: 2px;
 }
 
-.eventDot {
-    width: 8px;
-    height: 8px;
+.dot {
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
 }
-.dotYellow { background: var(--color-warning); }
-.dotGreen { background: var(--color-success); }
-.dotRed { background: var(--color-danger); }
 
-.legend {
-    display: flex;
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-    flex-wrap: wrap;
-    justify-content: center;
+.dotOverdue { background: var(--danger); }
+.dotPending { background: var(--warning); }
+.dotPaid { background: var(--success); opacity: 0.55; }
+.dotCapital { background: var(--info); }
+
+.dotMore {
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    font-family: var(--font-mono), monospace;
 }
 
-.legendItem {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.85rem;
-    font-weight: 500;
-    color: var(--color-text-secondary);
-}
-
-.eventsListSection {
-    background: var(--color-surface-1);
-    border: 1px solid var(--color-border);
+.eventsPanel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
     border-radius: var(--radius-lg);
-    padding: 1.5rem;
-    box-shadow: var(--shadow-sm);
-}
-
-.listTitle {
-    font-size: 1.1rem;
-    font-weight: 700;
-    margin-bottom: 1rem;
-    color: var(--color-text-primary);
-}
-
-.emptyState {
-    text-align: center;
-    padding: 2rem;
-    color: var(--color-text-secondary);
-    font-size: 0.95rem;
-}
-
-.eventCardList {
+    padding: 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.85rem;
 }
 
-.eventCard {
-    background: var(--color-surface-2);
-    border: 1px solid var(--color-border);
-    border-left: 4px solid;
-    border-radius: var(--radius-md);
-    padding: 1rem;
+.eventItem {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: center;
-    transition: transform 0.2s ease;
-}
-
-.eventCard:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-sm);
-}
-
-.eventCardYellow { border-left-color: var(--color-warning); }
-.eventCardGreen { border-left-color: var(--color-success); }
-.eventCardRed { border-left-color: var(--color-danger); }
-
-.eventInfo {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.eventName {
-    font-weight: 700;
-    font-size: 1rem;
-    color: var(--color-text-primary);
-}
-
-.eventSub {
-    font-size: 0.85rem;
-    color: var(--color-text-secondary);
-}
-
-.eventValueStatus {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 4px;
-}
-
-.eventValue {
-    font-weight: 800;
-    font-size: 1.1rem;
-    color: var(--color-text-primary);
-}
-
-.statusBadge {
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    padding: 2px 8px;
-    border-radius: var(--radius-full);
-}
-
-.statusPaid { background: rgba(16, 185, 129, 0.15); color: var(--color-success); }
-.statusPending { background: rgba(245, 158, 11, 0.15); color: var(--color-warning); }
-.statusOverdue { background: rgba(239, 68, 68, 0.15); color: var(--color-danger); }
-
-/* Utility to ensure standard Brazilian date formatting */
-.capitalize { text-transform: capitalize; }
-
-/* View Toggle */
-.viewToggle {
-    display: flex;
-    background: var(--color-surface-2);
-    border-radius: var(--radius-full);
-    padding: 3px;
-    border: 1px solid var(--color-border);
-    gap: 2px;
-}
-
-.viewToggleBtn {
-    padding: 6px 14px;
-    border-radius: var(--radius-full);
-    border: none;
-    background: transparent;
-    color: var(--color-text-secondary);
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s;
-}
-
-.viewToggleBtnActive {
-    background: var(--color-primary);
-    color: white;
-}
-
-/* List View */
-.listViewContainer {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.listViewItem {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    background: var(--color-surface-1);
-    border: 1px solid var(--color-border);
+    gap: 0.75rem;
+    padding: 0.85rem 0.95rem;
     border-radius: var(--radius-md);
-    padding: 12px 16px;
-    transition: transform 0.2s;
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border-subtle);
+    transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.listViewItem:hover {
-    transform: translateY(-1px);
-    box-shadow: var(--shadow-sm);
+.eventItem:hover {
+    border-color: var(--border-accent);
+    background: var(--bg-surface-elevated);
 }
-
-.listViewDate {
-    min-width: 48px;
-    text-align: center;
-}
-
-.listViewDay {
-    font-size: 1.3rem;
-    font-weight: 800;
-    color: var(--color-text-primary);
-    line-height: 1;
-}
-
-.listViewMonth {
-    font-size: 0.65rem;
-    text-transform: uppercase;
-    font-weight: 600;
-    color: var(--color-text-tertiary);
-}
-
-.listViewDivider {
-    width: 3px;
-    height: 36px;
-    border-radius: 2px;
-}
-
-.dividerYellow { background: var(--color-warning); }
-.dividerGreen { background: var(--color-success); }
-.dividerRed { background: var(--color-danger); }

@@ -1,50 +1,46 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { authFetch } from "@/lib/authFetch";
+import { useAuth } from "@/context/AuthContext";
 
-const SYSTEM_ID = '00000000-0000-0000-0000-000000000001';
-const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
-
+/**
+ * Executa verificação única por sessão autenticada: se o último cron tiver mais de 26h,
+ * dispara keep-alive autenticado (sem race condition e sem requisições anônimas).
+ */
 export default function SystemHealthCheck() {
+    const { user } = useAuth();
+    const hasCheckedRef = useRef(false);
+
     useEffect(() => {
-        // Run once on mount (App Load)
-        const checkHealth = async () => {
+        if (!user || hasCheckedRef.current) return;
+        hasCheckedRef.current = true;
+
+        const timer = setTimeout(async () => {
             try {
-                // 1. Consultar executed_at (Unified Cron Logs)
                 const { data, error } = await supabase
-                    .from('cron_logs')
-                    .select('executed_at')
-                    .eq('type', 'anti_hibernation') // Optional: specific type check
-                    .order('executed_at', { ascending: false })
+                    .from("cron_logs")
+                    .select("executed_at")
+                    .order("executed_at", { ascending: false })
                     .limit(1)
                     .maybeSingle();
 
-                if (error || !data) return; // Silent fail
+                if (error) return;
 
-                // 2. Calcular diferença
-                const lastPing = new Date(data.executed_at).getTime();
-                const now = new Date().getTime();
-                const diff = now - lastPing;
+                const lastExec = data?.executed_at ? new Date(data.executed_at).getTime() : 0;
+                const hoursSince = (Date.now() - lastExec) / (1000 * 60 * 60);
 
-                // 3. Se > 26h (Threshold seguro), chamar Keep-Alive
-                // Using 26h to align with dashboard alert logic, avoiding false triggers
-                const SAFE_THRESHOLD = 26 * 60 * 60 * 1000;
-
-                if (diff > SAFE_THRESHOLD) {
-                    // Fire and forget, silent
-                    fetch('/api/cron/keep-alive', { method: 'GET', keepalive: true }).catch(() => { });
-                    console.log("System Health: Fallback ping triggered (Cron overdue).");
+                if (!lastExec || hoursSince > 26) {
+                    await authFetch("/api/cron/keep-alive?type=fallback");
                 }
             } catch {
-                // Silent ignore
+                // Silent background safeguard
             }
-        };
+        }, 4000);
 
-        // Delay slightly to not impact TTI
-        const timer = setTimeout(checkHealth, 5000);
         return () => clearTimeout(timer);
-    }, []);
+    }, [user]);
 
-    return null; // Invisible
+    return null;
 }

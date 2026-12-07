@@ -1,279 +1,290 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { calcularVencimentoParcela } from '@/utils/loanHelpers';
+import { requireN8nAuth, resolveAutomationUserId } from '@/lib/apiAuth';
+import { calcularVencimentoParcela } from '@/utils/loanEngine';
+import { diffCalendarDays, formatDateBR, formatLocalDateISO, getNowBRT } from '@/utils/dateBrt';
+import { roundMoney } from '@/utils/formatters';
+import type { Emprestimo, EmprestimoMes } from '@/types';
 
 export async function GET(request: Request) {
-    const { searchParams } = new URL(request.url);
-    let status = searchParams.get('status'); // 'upcoming', 'overdue', ou 'today'
-    let daysAhead = parseInt(searchParams.get('days') || '3', 10);
-
-    // ✅ Suporte a status=today: tratar como upcoming + days=0
-    if (status === 'today') {
-        status = 'upcoming';
-        daysAhead = 0;
-    }
-
-    // ✅ Se days=0 sem status definido, tratar como today
-    if (daysAhead === 0 && !status) {
-        status = 'upcoming';
-    }
-
-    // ✅ Verificação de autenticação com null safety
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || authHeader !== `Bearer ${process.env.N8N_API_KEY}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authErr = requireN8nAuth(request);
+    if (authErr) return authErr;
 
     try {
-        // ✅ Usar data como STRING para comparação (evita problemas de timezone)
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const todayString = today.toISOString().split('T')[0]; // "2026-05-21"
+        const { searchParams } = new URL(request.url);
+        const statusFilter = searchParams.get('status') || 'all';
+        const rawDays = Number(searchParams.get('days') ?? 3);
+        const daysWindow = Number.isFinite(rawDays) && rawDays >= 0 ? Math.min(rawDays, 60) : 3;
+        const userId = resolveAutomationUserId(request);
 
-        const targetDate = new Date(today);
-        targetDate.setDate(targetDate.getDate() + daysAhead);
-        const targetDateString = targetDate.toISOString().split('T')[0];
+        const now = getNowBRT();
+        const todayStr = now.dateStr;
 
-        // Fetch all active loans
-        const { data: emprestimos, error } = await supabaseAdmin
-            .from('emprestimos')
-            .select(`
-                *,
-                emprestimo_meses(*)
-            `)
-            .eq('status', 'ativo');
+        let loansQuery = supabaseAdmin.from('emprestimos').select('*').eq('status', 'ativo');
+        if (userId) loansQuery = loansQuery.eq('user_id', userId);
 
-        if (error) throw error;
+        let allMesesQuery = supabaseAdmin
+            .from('emprestimo_meses')
+            .select('*')
+            .order('mes_referencia', { ascending: true });
+        if (userId) allMesesQuery = allMesesQuery.eq('user_id', userId);
 
-        // Fetch NIS Calendar
-        const { data: nisRows } = await supabaseAdmin
-            .from('calendario_nis')
-            .select('final_nis, dia_pagamento');
+        const [loansRes, allMesesRes, nisRes] = await Promise.all([
+            loansQuery,
+            allMesesQuery,
+            supabaseAdmin.from('calendario_nis').select('final_nis, dia_pagamento'),
+        ]);
 
-        const nisCalendar: Record<number, number> = {
-            1: 18, 2: 19, 3: 20, 4: 21, 5: 22,
-            6: 25, 7: 26, 8: 27, 9: 28, 0: 29
+        if (loansRes.error) throw loansRes.error;
+        if (allMesesRes.error) throw allMesesRes.error;
+
+        const nisCalendar: Record<number, number> = {};
+        for (const row of nisRes.data || []) {
+            nisCalendar[Number(row.final_nis)] = Number(row.dia_pagamento);
+        }
+
+        const loans = (loansRes.data || []) as Emprestimo[];
+        const loansMap = new Map(loans.map((l) => [l.id, l]));
+        const allMonths = (allMesesRes.data || []) as EmprestimoMes[];
+
+        // Agrupa parcelas por empréstimo para calcular "Parcela X de Y (Faltam Z)"
+        const monthsByLoan = new Map<string, EmprestimoMes[]>();
+        for (const m of allMonths) {
+            const list = monthsByLoan.get(m.emprestimo_id) || [];
+            list.push(m);
+            monthsByLoan.set(m.emprestimo_id, list);
+        }
+
+        const alerts: Array<Record<string, unknown>> = [];
+
+        const classify = (dueDateStr: string): { type: 'overdue' | 'today' | 'upcoming' | null; diff: number } => {
+            const diff = diffCalendarDays(todayStr, dueDateStr);
+            if (diff < 0) return { type: 'overdue', diff };
+            if (diff === 0) return { type: 'today', diff };
+            if (diff <= daysWindow) return { type: 'upcoming', diff };
+            return { type: null, diff };
         };
-        if (nisRows) {
-            nisRows.forEach((row: any) => {
-                nisCalendar[row.final_nis] = row.dia_pagamento;
+
+        // 1. Parcelas mensais (Modelo 2 e Cartão/NIS)
+        for (const m of allMonths) {
+            if (m.pago) continue;
+            const emp = loansMap.get(m.emprestimo_id);
+            if (!emp || emp.status !== 'ativo') continue;
+
+            const dueObj = calcularVencimentoParcela(emp, m.mes_referencia, nisCalendar, m.data_vencimento);
+            const dueDateStr = formatLocalDateISO(dueObj);
+            const { type, diff } = classify(dueDateStr);
+
+            if (!type) continue;
+            if (statusFilter !== 'all' && statusFilter !== type) continue;
+
+            const siblings = (monthsByLoan.get(emp.id) || []).sort((a, b) =>
+                a.mes_referencia.localeCompare(b.mes_referencia)
+            );
+            const totalParcelas = siblings.length || emp.cartao_quantidade_meses || 1;
+            const parcelaIdx = siblings.findIndex((s) => s.id === m.id);
+            const parcelaAtual = parcelaIdx >= 0 ? parcelaIdx + 1 : 1;
+            const parcelasRestantes = Math.max(0, totalParcelas - parcelaAtual);
+
+            const isCartao = emp.tipo === 'cartao';
+            const eventName =
+                type === 'overdue'
+                    ? 'loan.interest.overdue'
+                    : type === 'today'
+                        ? 'loan.interest.today'
+                        : 'loan.interest.upcoming';
+
+            alerts.push({
+                id: m.id,
+                mes_id: m.id,
+                loan_id: emp.id,
+                emprestimo_id: emp.id,
+                event: eventName,
+                tipo_registro: 'parcela_mensal',
+                tipo_emprestimo: isCartao ? 'cartao_retirada' : 'comum_mensal',
+                modalidade: isCartao ? 'cartao' : 'comum_mensal',
+                cliente_nome: emp.cliente_nome,
+                telefone: emp.telefone || '',
+                mes_referencia: m.mes_referencia,
+                valor_parcela: roundMoney(Number(m.valor_juros) || 0),
+                parcela_atual: parcelaAtual,
+                total_parcelas: totalParcelas,
+                parcelas_restantes: parcelasRestantes,
+                nis: isCartao ? emp.cartao_final_nis : null,
+                cartao_final_nis: isCartao ? emp.cartao_final_nis : null,
+                numero_cheque: emp.numero_cheque || null,
+                observacoes: emp.observacoes || null,
+                data_vencimento: dueDateStr,
+                data_vencimento_br: formatDateBR(dueDateStr),
+                dias_diferenca: diff,
+                tipo_alerta: type,
+                comando_confirmacao: `pago:${m.id}:juros`,
             });
         }
 
-        const results: any[] = [];
+        // 2. Vencimento final (somente Empréstimo Comum — Cartão já é quitado integralmente pelas retiradas)
+        for (const emp of loans) {
+            if (emp.tipo === 'cartao' || !emp.data_fim) continue;
 
-        emprestimos.forEach(emp => {
-            // TIPO 2: Juros Mensais / Retiradas Cartão
-            if (emp.cobranca_mensal && emp.emprestimo_meses) {
-                // Sort all months by mes_referencia ascending to calculate correct installment index
-                const sortedAllMonths = [...emp.emprestimo_meses].sort((a: any, b: any) =>
-                    a.mes_referencia.localeCompare(b.mes_referencia)
-                );
-                const totalParcelas = emp.cartao_quantidade_meses || sortedAllMonths.length;
+            const dueDateStr = emp.data_fim.slice(0, 10);
+            const { type, diff } = classify(dueDateStr);
 
-                const pendingMonths = emp.emprestimo_meses.filter((m: any) => !m.pago);
-                
-                pendingMonths.forEach((m: any) => {
-                    const monthIndex = sortedAllMonths.findIndex((sm: any) => sm.id === m.id);
-                    const parcelaAtual = monthIndex >= 0 ? monthIndex + 1 : 1;
-                    const parcelasRestantes = Math.max(0, totalParcelas - parcelaAtual);
+            if (!type) continue;
+            if (statusFilter !== 'all' && statusFilter !== type) continue;
 
-                    const dueDate = calcularVencimentoParcela(
-                        emp.data_inicio,
-                        m.mes_referencia,
-                        emp.tipo === 'cartao',
-                        emp.cartao_final_nis,
-                        nisCalendar
-                    );
-                    dueDate.setHours(0, 0, 0, 0);
-                    
-                    // ✅ CORRIGIDO: Comparar STRINGS em formato YYYY-MM-DD
-                    const dueDateString = dueDate.toISOString().split('T')[0];
+            const valorFinal = emp.cobranca_mensal
+                ? roundMoney(Number(emp.valor_emprestado) || 0)
+                : roundMoney((Number(emp.valor_emprestado) || 0) + (Number(emp.juros_total_contratado) || 0));
 
-                    let isUpcoming = false;
-                    if (daysAhead === 0) {
-                        // Exatamente hoje
-                        isUpcoming = dueDateString === todayString;
-                    } else {
-                        // Próximos N dias
-                        isUpcoming = dueDateString > todayString && dueDateString <= targetDateString;
-                    }
+            const eventName =
+                type === 'overdue'
+                    ? 'loan.principal.overdue'
+                    : type === 'today'
+                        ? 'loan.principal.today'
+                        : 'loan.principal.upcoming';
 
-                    const isOverdue = dueDateString < todayString;
+            alerts.push({
+                id: emp.id,
+                loan_id: emp.id,
+                emprestimo_id: emp.id,
+                event: eventName,
+                tipo_registro: 'quitacao_final',
+                tipo_emprestimo: emp.cobranca_mensal ? 'comum_mensal' : 'comum',
+                modalidade: emp.cobranca_mensal ? 'comum_mensal' : 'comum',
+                cliente_nome: emp.cliente_nome,
+                telefone: emp.telefone || '',
+                valor_emprestado: roundMoney(Number(emp.valor_emprestado) || 0),
+                juros_total_contratado: roundMoney(Number(emp.juros_total_contratado) || 0),
+                valor_parcela: valorFinal,
+                numero_cheque: emp.numero_cheque || null,
+                observacoes: emp.observacoes || null,
+                data_vencimento: dueDateStr,
+                data_vencimento_br: formatDateBR(dueDateStr),
+                dias_diferenca: diff,
+                tipo_alerta: type,
+                comando_confirmacao: `pago:${emp.id}:emprestimo`,
+            });
+        }
 
-                    if ((status === 'upcoming' && isUpcoming) || (status === 'overdue' && isOverdue)) {
-                        results.push({
-                            event: status === 'upcoming' ? 'loan.interest.upcoming' : 'loan.interest.overdue',
-                            loan_id: emp.id,
-                            mes_id: m.id,
-                            cliente_nome: emp.cliente_nome,
-                            telefone: emp.telefone,
-                            tipo_emprestimo: emp.tipo === 'cartao' ? 'cartao_retirada' : 'juros_mensal',
-                            valor_parcela: m.valor_juros,
-                            data_vencimento: dueDateString,
-                            dias_atraso: isOverdue ? Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)) : 0,
-                            dias_faltantes: isUpcoming ? Math.ceil((dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 0,
-                            cartao_final_nis: emp.cartao_final_nis !== undefined ? emp.cartao_final_nis : null,
-                            cartao_senha: emp.cartao_senha || null,
-                            nis: emp.cartao_final_nis !== undefined ? emp.cartao_final_nis : null,
-                            senha: emp.cartao_senha || null,
-                            parcela_atual: parcelaAtual,
-                            total_parcelas: totalParcelas,
-                            parcelas_restantes: parcelasRestantes,
-                            numero_cheque: emp.numero_cheque || null,
-                            observacoes: emp.observacoes || null
-                        });
-                    }
-                });
-            }
+        alerts.sort((a, b) => Number(a.dias_diferenca) - Number(b.dias_diferenca));
 
-            // TIPO 1 / VENCIMENTO FINAL: Capital (e juros se não for mensal)
-            if (emp.data_fim) {
-                const dueDate = new Date(emp.data_fim + 'T12:00:00');
-                dueDate.setHours(0, 0, 0, 0);
-                
-                // ✅ CORRIGIDO: Comparar STRINGS em formato YYYY-MM-DD
-                const dueDateString = dueDate.toISOString().split('T')[0];
-
-                let isUpcoming = false;
-                if (daysAhead === 0) {
-                    // Exatamente hoje
-                    isUpcoming = dueDateString === todayString;
-                } else {
-                    // Próximos N dias
-                    isUpcoming = dueDateString > todayString && dueDateString <= targetDateString;
-                }
-
-                const isOverdue = dueDateString < todayString;
-
-                if ((status === 'upcoming' && isUpcoming) || (status === 'overdue' && isOverdue)) {
-                    results.push({
-                        event: status === 'upcoming' ? 'loan.principal.upcoming' : 'loan.principal.overdue',
-                        loan_id: emp.id,
-                        cliente_nome: emp.cliente_nome,
-                        telefone: emp.telefone,
-                        tipo_emprestimo: emp.cobranca_mensal ? 'quitacao_capital' : 'juros_garantidos_final',
-                        valor_parcela: emp.cobranca_mensal ? (emp.valor_emprestado + ((emp.valor_emprestado * emp.juros_mensal) / 100)) : emp.valor_emprestado,
-                        data_vencimento: dueDateString,
-                        dias_atraso: isOverdue ? Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)) : 0,
-                        dias_faltantes: isUpcoming ? Math.ceil((dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 0,
-                        cartao_final_nis: emp.cartao_final_nis !== undefined ? emp.cartao_final_nis : null,
-                        cartao_senha: emp.cartao_senha || null,
-                        nis: emp.cartao_final_nis !== undefined ? emp.cartao_final_nis : null,
-                        senha: emp.cartao_senha || null,
-                        numero_cheque: emp.numero_cheque || null,
-                        observacoes: emp.observacoes || null
-                    });
-                }
-            }
+        return NextResponse.json({
+            success: true,
+            date_brt: todayStr,
+            count: alerts.length,
+            alerts,
+            // Compatibilidade com SplitOut(fieldToSplitOut: "data")
+            data: alerts,
         });
-
-        // ✅ Ordenar por data_vencimento (crescente) e depois por cliente_nome (alfabético)
-        results.sort((a, b) => {
-            const dateComp = a.data_vencimento.localeCompare(b.data_vencimento);
-            if (dateComp !== 0) return dateComp;
-            return a.cliente_nome.localeCompare(b.cliente_nome);
-        });
-
-        return NextResponse.json({ success: true, count: results.length, data: results });
-
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in GET /api/n8n/loans:', err);
+        return NextResponse.json({ error: 'Falha ao consultar empréstimos.' }, { status: 500 });
     }
 }
 
 export async function POST(request: Request) {
-    // Auth check
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || authHeader !== `Bearer ${process.env.N8N_API_KEY}`) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authErr = requireN8nAuth(request);
+    if (authErr) return authErr;
 
     try {
         const body = await request.json();
-        let { loan_id, mes_id, type, command, text, message: inputMsg } = body;
 
-        const rawCmd = command || text || inputMsg || (typeof body === 'string' ? body : '');
-        if (typeof rawCmd === 'string' && rawCmd.startsWith('pago:')) {
-            const parts = rawCmd.split(':');
-            if (parts.length >= 2) {
-                const parsedId = parts[1];
-                const parsedType = (parts[2] || 'emprestimo').toLowerCase();
-                if (parsedType === 'mes' || parsedType === 'juros' || parsedType === 'parcela') {
-                    mes_id = parsedId;
-                } else {
-                    loan_id = parsedId;
-                }
-                type = parsedType;
-            }
+        // Suporta tanto o contrato V2 quanto o contrato legado (mes_id / loan_id / type: 'mes' | 'juros' | 'emprestimo')
+        let targetId: string | null =
+            body.mes_id || body.parcela_id || body.loan_id || body.emprestimo_id || body.id || null;
+
+        const rawType = String(body.tipo || body.type || '').toLowerCase();
+        let actionType: 'parcela' | 'total' =
+            body.mes_id || body.parcela_id || rawType === 'mes' || rawType === 'juros' || rawType === 'parcela'
+                ? 'parcela'
+                : 'total';
+
+        if (typeof body.comando === 'string' && body.comando.toLowerCase().startsWith('pago:')) {
+            const parts = body.comando.split(':');
+            targetId = parts[1]?.trim() || null;
+            const cmdType = (parts[2] || '').trim().toLowerCase();
+            if (cmdType === 'parcela' || cmdType === 'juros' || cmdType === 'mes') actionType = 'parcela';
+            if (cmdType === 'total' || cmdType === 'emprestimo') actionType = 'total';
         }
-
-        const targetId = loan_id || mes_id || body.id;
 
         if (!targetId) {
-            return NextResponse.json({ error: 'ID do empréstimo ou mês é obrigatório (ou envie command no formato pago:ID:tipo)' }, { status: 400 });
+            return NextResponse.json({ error: 'ID do empréstimo ou parcela ausente.' }, { status: 400 });
         }
 
-        // Check if mes_id or if type is 'mes', 'juros' or 'parcela'
-        const isMonthlyInstallment = !!mes_id || ['mes', 'juros', 'parcela'].includes(String(type).toLowerCase());
-        if (isMonthlyInstallment) {
-            const mId = mes_id || targetId;
-            const { data: mes, error: mErr } = await supabaseAdmin
+        const now = getNowBRT();
+        const paidIso = new Date().toISOString();
+
+        if (actionType === 'parcela') {
+            const { data: parcela, error } = await supabaseAdmin
                 .from('emprestimo_meses')
-                .update({ pago: true })
-                .eq('id', mId)
-                .select('*, emprestimo:emprestimos(*)')
-                .single();
-
-            if (mErr) throw mErr;
-
-            const clientName = mes.emprestimo?.cliente_nome || 'N/A';
-            const now = new Date();
-            const dateStr = now.toLocaleDateString('pt-BR');
-            const timeStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-
-            const formattedMsg = `✅ Parcela Mensal Quitada com Sucesso!\n\n👤 Cliente: ${clientName}\n💳 Valor: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(mes.valor_juros)}\n📅 Data: ${dateStr}\n⏰ Hora: ${timeStr}`;
-
-            return NextResponse.json({
-                success: true,
-                cliente_nome: clientName,
-                valor: mes.valor_juros,
-                tipo: 'parcela_mensal',
-                data: dateStr,
-                hora: timeStr,
-                message: formattedMsg,
-                data_record: mes
-            });
-        } else {
-            // Full loan payoff
-            const { data: loan, error: lErr } = await supabaseAdmin
-                .from('emprestimos')
-                .update({ status: 'pago', data_pagamento: new Date().toISOString() })
+                .update({ pago: true, pago_em: paidIso })
                 .eq('id', targetId)
-                .select('*')
+                .select('*, emprestimo:emprestimos(id, cliente_nome, tipo)')
                 .single();
 
-            if (lErr) throw lErr;
+            if (error || !parcela) {
+                return NextResponse.json({ error: 'Parcela não encontrada.' }, { status: 404 });
+            }
 
-            const clientName = loan.cliente_nome || 'N/A';
-            const now = new Date();
-            const dateStr = now.toLocaleDateString('pt-BR');
-            const timeStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+            const empInfo = Array.isArray(parcela.emprestimo) ? parcela.emprestimo[0] : parcela.emprestimo;
 
-            const formattedMsg = `✅ Empréstimo Quitado com Sucesso!\n\n👤 Cliente: ${clientName}\n💳 Tipo: Quitação de Empréstimo\n📅 Data: ${dateStr}\n⏰ Hora: ${timeStr}`;
+            // Se for Cartão e todas as parcelas estiverem pagas, sinaliza no retorno
+            let remainingPending = 0;
+            if (parcela.emprestimo_id) {
+                const { count } = await supabaseAdmin
+                    .from('emprestimo_meses')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('emprestimo_id', parcela.emprestimo_id)
+                    .eq('pago', false);
+                remainingPending = count ?? 0;
+            }
+
+            const extraMsg =
+                empInfo?.tipo === 'cartao' && remainingPending === 0
+                    ? '\n🎉 Última retirada concluída! Todas as parcelas do cartão foram pagas.'
+                    : '';
 
             return NextResponse.json({
                 success: true,
-                cliente_nome: clientName,
-                valor: loan.valor_emprestado,
-                tipo: 'quitacao_emprestimo',
-                data: dateStr,
-                hora: timeStr,
-                message: formattedMsg,
-                data_record: loan
+                tipo: 'parcela',
+                id: parcela.id,
+                emprestimo_id: parcela.emprestimo_id,
+                cliente_nome: empInfo?.cliente_nome || '',
+                mes_referencia: parcela.mes_referencia,
+                valor: parcela.valor_juros,
+                parcelas_pendentes_restantes: remainingPending,
+                pago_em_brt: `${formatDateBR(now.dateStr)} ${now.timeStr}`,
+                message: `✅ Parcela ${parcela.mes_referencia}${empInfo?.cliente_nome ? ` de *${empInfo.cliente_nome}*` : ''} (R$ ${Number(parcela.valor_juros).toFixed(2).replace('.', ',')}) marcada como PAGA.${extraMsg}`,
             });
         }
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+
+        const { data: loan, error } = await supabaseAdmin
+            .from('emprestimos')
+            .update({ status: 'pago', data_pagamento: paidIso })
+            .eq('id', targetId)
+            .select('*')
+            .single();
+
+        if (error || !loan) {
+            return NextResponse.json({ error: 'Empréstimo não encontrado.' }, { status: 404 });
+        }
+
+        await supabaseAdmin
+            .from('emprestimo_meses')
+            .update({ pago: true, pago_em: paidIso })
+            .eq('emprestimo_id', targetId)
+            .eq('pago', false);
+
+        return NextResponse.json({
+            success: true,
+            tipo: 'total',
+            id: loan.id,
+            cliente_nome: loan.cliente_nome,
+            pago_em_brt: `${formatDateBR(now.dateStr)} ${now.timeStr}`,
+            message: `✅ Empréstimo de *${loan.cliente_nome}* quitado e finalizado com sucesso!`,
+        });
+    } catch (err) {
+        console.error('Error in POST /api/n8n/loans:', err);
+        return NextResponse.json({ error: 'Falha ao confirmar pagamento de empréstimo.' }, { status: 500 });
     }
 }

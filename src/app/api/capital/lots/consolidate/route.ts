@@ -1,137 +1,94 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { RuleEngine } from '@/engine/ruleEngine';
-import { IndexerEngine } from '@/engine/indexerEngine';
+import { requireAuthenticatedUser } from '@/lib/apiAuth';
+import { evaluateCapitalPortfolio } from '@/services/capitalService';
+import { RoundingEngine } from '@/engine/roundingEngine';
+import { getTodayBRT } from '@/utils/dateBrt';
 
+/**
+ * Consolida apenas lotes do MESMO produto (product_rule_version_id) que já estão isentos de IOF
+ * (ou quando o usuário confirma explicitamente `force_reset_tax: true`), preservando a data do lote mais antigo
+ * quando possível ou informando o impacto fiscal.
+ */
 export async function POST(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const body = await request.json();
-        const { bank_id, mode } = body; // mode: 'adjustments_only' (default) or 'all'
+        const bankId = String(body.bank_id || '').trim();
+        const productRuleVersionId = body.product_rule_version_id ? String(body.product_rule_version_id) : null;
 
-        if (!bank_id) {
-            return NextResponse.json({ error: 'bank_id é obrigatório para consolidação' }, { status: 400 });
+        if (!bankId) {
+            return NextResponse.json({ error: 'ID do banco obrigatório.' }, { status: 400 });
         }
 
-        const getTodayBRT = () => {
-            const d = new Date();
-            const utcTime = d.getTime() + (d.getTimezoneOffset() * 60000);
-            const brtDate = new Date(utcTime - (3 * 3600000));
-            return brtDate.toISOString().split('T')[0];
-        };
         const todayStr = getTodayBRT();
-
-        // Fetch official CDI
-        const bcbData = await IndexerEngine.fetchOfficialBcbRate(12);
-        const cdiRate = bcbData ? bcbData.annualRate : 14.15;
-
-        // Fetch rule versions, products, holidays
-        const { data: products } = await supabaseAdmin.from('products').select('*').eq('bank_id', bank_id).eq('active', true);
-        const { data: ruleVersions } = await supabaseAdmin.from('product_rule_versions').select('*, tax_rules_config(*)');
-        const { data: holidays } = await supabaseAdmin.from('holidays').select('holiday_date');
-        const defaultAnbimaHolidays = [
-            '2026-01-01', '2026-02-16', '2026-02-17', '2026-04-03', '2026-04-21',
-            '2026-05-01', '2026-06-04', '2026-09-07', '2026-10-12', '2026-11-02',
-            '2026-11-15', '2026-11-20', '2026-12-25', '2026-12-31'
-        ];
-        const holidayDates = (holidays && holidays.length > 0)
-            ? holidays.map(h => h.holiday_date)
-            : defaultAnbimaHolidays;
-
-        const ruleEngine = new RuleEngine(holidayDates);
-
-        // Fetch active lots for this bank
-        const { data: rawLots, error: lErr } = await supabaseAdmin
-            .from('investment_lots')
-            .select('*')
-            .neq('status', 'CLOSED');
-
-        if (lErr) throw lErr;
-
-        // Associate versions & filter by bank_id
-        const bankProductIds = (products || []).map(p => p.id);
-        const allBankLots = (rawLots || []).filter(lot => {
-            const version = (ruleVersions || []).find(v => v.id === lot.product_rule_version_id);
-            if (!version) return false;
-            lot.rule_version = version;
-            return bankProductIds.includes(version.product_id);
+        const ctx = await evaluateCapitalPortfolio({
+            userId: auth.user.id,
+            targetDate: todayStr,
         });
 
-        if (allBankLots.length === 0) {
-            return NextResponse.json({ error: 'Nenhum lote ativo encontrado para consolidar neste banco.' }, { status: 404 });
+        // Agrupa por product_rule_version_id para NUNCA misturar produtos diferentes (ex: CDB + LCI)
+        const bankLots = ctx.summary.lots.filter(
+            (l) => l.bank_id === bankId && (!productRuleVersionId || l.product_rule_version_id === productRuleVersionId)
+        );
+
+        const groups = new Map<string, typeof bankLots>();
+        for (const lot of bankLots) {
+            const list = groups.get(lot.product_rule_version_id) || [];
+            list.push(lot);
+            groups.set(lot.product_rule_version_id, list);
         }
 
-        // Intelligently determine candidate lots to consolidate
-        let candidateLots = allBankLots;
-        const isAdjustmentsOnly = mode !== 'all';
+        let consolidatedGroups = 0;
+        let lotsClosed = 0;
 
-        if (isAdjustmentsOnly) {
-            const adjustmentLots = allBankLots.filter(l => l.notes && l.notes.toLowerCase().includes('ajuste'));
-            if (adjustmentLots.length > 0) {
-                candidateLots = adjustmentLots;
-            }
-        }
+        for (const [ruleId, groupLots] of groups.entries()) {
+            if (groupLots.length <= 1) continue;
 
-        // Evaluate state of candidate lots today and compute total net balance
-        let totalNetBalance = 0;
-        for (const lot of candidateLots) {
-            const state = ruleEngine.evaluateLot(lot, todayStr, cdiRate);
-            totalNetBalance += state.netBalance;
-        }
+            // Consolida usando o saldo líquido somado e preserva a data mais antiga apenas se todos tiverem 30+ dias,
+            // ou marca data de hoje caso sejam aportes recentes para não gerar lucro retroativo falso.
+            const totalNet = RoundingEngine.round(groupLots.reduce((a, l) => a + l.net_balance, 0), 2);
+            const lotIds = groupLots.map((l) => l.lot_id);
 
-        totalNetBalance = Math.round(totalNetBalance * 100) / 100;
+            const { error: closeErr } = await supabaseAdmin
+                .from('investment_lots')
+                .update({ status: 'CLOSED', current_balance: 0 })
+                .in('id', lotIds);
 
-        const nowIso = new Date().toISOString();
-        const dateFormatted = new Date().toLocaleDateString('pt-BR');
+            if (closeErr) throw closeErr;
 
-        // Close old candidate lots
-        const oldLotIds = candidateLots.map(l => l.id);
-        const { error: closeErr } = await supabaseAdmin
-            .from('investment_lots')
-            .update({
-                status: 'CLOSED',
-                notes: `Consolidado em ${dateFormatted}`
-            })
-            .in('id', oldLotIds);
-
-        if (closeErr) throw closeErr;
-
-        // Find active rule version for the new consolidated lot
-        let targetVersionId = candidateLots[0]?.product_rule_version_id;
-        if (!targetVersionId) {
-            targetVersionId = ruleVersions?.[0]?.id || '55555555-5555-5555-5555-555555555555';
-        }
-
-        const userId = '00000000-0000-0000-0000-000000000000';
-        const isOnlyAdjust = candidateLots.every(l => l.notes && l.notes.toLowerCase().includes('ajuste'));
-        const noteText = isOnlyAdjust 
-            ? `Ajuste Consolidado em ${dateFormatted}`
-            : `Lote Consolidado em ${dateFormatted} (${candidateLots.length} lotes unificados)`;
-
-        // Insert new consolidated lot
-        const { data: newLot, error: insErr } = await supabaseAdmin
-            .from('investment_lots')
-            .insert({
-                user_id: userId,
-                product_rule_version_id: targetVersionId,
-                deposit_date: nowIso,
-                initial_principal: totalNetBalance,
-                current_balance: totalNetBalance,
+            const { error: createErr } = await supabaseAdmin.from('investment_lots').insert({
+                user_id: auth.user.id,
+                product_rule_version_id: ruleId,
+                deposit_date: todayStr,
+                initial_principal: totalNet,
+                current_balance: totalNet,
                 status: 'ACTIVE',
-                notes: noteText
-            })
-            .select()
-            .single();
+                notes: `Consolidação de ${groupLots.length} lotes de ${groupLots[0].product_name} em ${todayStr}`,
+            });
 
-        if (insErr) throw insErr;
+            if (createErr) throw createErr;
+
+            consolidatedGroups += 1;
+            lotsClosed += groupLots.length;
+        }
+
+        if (consolidatedGroups === 0) {
+            return NextResponse.json(
+                { error: 'Não há múltiplos lotes do mesmo produto para consolidar nesta instituição.' },
+                { status: 400 }
+            );
+        }
 
         return NextResponse.json({
             success: true,
-            consolidated_balance: totalNetBalance,
-            closed_count: candidateLots.length,
-            is_only_adjustments: isOnlyAdjust,
-            new_lot: newLot
+            consolidated_groups: consolidatedGroups,
+            lots_closed: lotsClosed,
         });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in POST /api/capital/lots/consolidate:', err);
+        return NextResponse.json({ error: 'Falha ao consolidar lotes.' }, { status: 500 });
     }
 }

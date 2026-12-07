@@ -1,251 +1,397 @@
 "use client";
 
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { useState } from "react";
-import { Plus, Home as HomeIcon, CheckCircle, AlertCircle, Search, BarChart3, X, Trash2, Lock } from "lucide-react";
+import {
+    Building2,
+    Plus,
+    Search,
+    Edit3,
+    Receipt,
+    ArrowUpRight,
+    Calendar,
+    User,
+} from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { Imovel } from "@/types";
-import DeleteConfirmModal from "@/components/DeleteConfirmModal";
-import ConfirmationModal from "@/components/ConfirmationModal";
+import ExpenseModal from "@/components/ExpenseModal";
+import { getNowBRT } from "@/utils/dateBrt";
+import { formatBRL, roundMoney } from "@/utils/formatters";
+import { getPropertySummary } from "@/utils/propertyEngine";
+import type { Imovel } from "@/types";
+
+type PropertyFilter = "ativos" | "atrasados" | "pendentes" | "em_dia" | "inativos";
 
 export default function PropertiesPage() {
-    const { imoveis, loading } = useApp();
+    const {
+        imoveis,
+        imoveisPagamentos,
+        imoveisGastos,
+        loading,
+        hideValues,
+        adicionarGasto,
+    } = useApp();
+
+    const nowBrt = getNowBRT();
+    const [search, setSearch] = useState("");
+    const [filter, setFilter] = useState<PropertyFilter>("ativos");
+    const [expenseTarget, setExpenseTarget] = useState<Imovel | null>(null);
+
+    const enriched = useMemo(() => {
+        return imoveis.map((im) => ({
+            imovel: im,
+            summary: getPropertySummary(
+                im,
+                imoveisPagamentos,
+                imoveisGastos,
+                nowBrt.year,
+                nowBrt.yearMonth,
+                nowBrt.dateStr
+            ),
+        }));
+    }, [imoveis, imoveisPagamentos, imoveisGastos, nowBrt.year, nowBrt.yearMonth, nowBrt.dateStr]);
+
+    const kpis = useMemo(() => {
+        const actives = enriched.filter((e) => e.imovel.ativo);
+        return {
+            expected: roundMoney(actives.reduce((a, e) => a + Number(e.imovel.valor_aluguel || 0), 0)),
+            received: roundMoney(actives.reduce((a, e) => a + e.summary.currentMonthRevenue, 0)),
+            net: roundMoney(actives.reduce((a, e) => a + e.summary.currentMonthNet, 0)),
+            overdueProps: actives.filter((e) => e.summary.primaryStatus === "atrasado").length,
+            inactiveCount: enriched.filter((e) => !e.imovel.ativo).length,
+        };
+    }, [enriched]);
+
+    const filtered = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return enriched.filter(({ imovel, summary }) => {
+            if (filter === "inativos") {
+                if (imovel.ativo) return false;
+            } else {
+                if (!imovel.ativo) return false;
+                if (filter === "atrasados" && summary.primaryStatus !== "atrasado") return false;
+                if (filter === "pendentes" && summary.primaryStatus !== "pendente") return false;
+                if (filter === "em_dia" && summary.primaryStatus !== "em_dia") return false;
+            }
+
+            if (q) {
+                const hay = `${imovel.nome} ${imovel.cliente_nome || ""} ${imovel.endereco || ""}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+    }, [enriched, filter, search]);
 
     if (loading) {
-        return <div className="container" style={{ textAlign: 'center', padding: 'var(--space-xl)' }}>Carregando...</div>;
+        return (
+            <div className="page-shell">
+                <div className="skeleton" style={{ height: 48, width: 240, marginBottom: 20 }} />
+                <div className="grid-kpi">
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                    <div className="skeleton" style={{ height: 92 }} />
+                </div>
+                <div className="grid-2">
+                    <div className="skeleton" style={{ height: 220 }} />
+                    <div className="skeleton" style={{ height: 220 }} />
+                </div>
+            </div>
+        );
     }
 
     return (
-        <div className="container animate-fade-in">
-            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-lg)' }}>
-                <h1>Meus Imóveis</h1>
-                <Link href="/properties/new" className="btn btn-primary" style={{ padding: '0.5rem 1rem' }}>
-                    <Plus size={20} /> <span style={{ marginLeft: '4px' }}>Novo</span>
+        <div className="page-shell">
+            <header className="page-header">
+                <div>
+                    <div className="page-eyebrow">
+                        <Building2 size={13} />
+                        <span>Carteira Imobiliária</span>
+                    </div>
+                    <h1>Meus Imóveis</h1>
+                </div>
+
+                <Link href="/properties/new" className="btn btn-primary">
+                    <Plus size={17} />
+                    Novo Imóvel
                 </Link>
             </header>
 
-            {imoveis.filter(p => p.ativo).length === 0 ? (
-                <div style={{ textAlign: 'center', padding: 'var(--space-xl) var(--space-md)', background: 'var(--color-surface-1)', borderRadius: 'var(--radius-lg)', border: '1px dashed var(--color-border)' }}>
-                    <HomeIcon size={48} style={{ color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-md)', opacity: 0.5 }} />
-                    <h3 style={{ marginBottom: '8px', color: 'var(--color-text-secondary)' }}>Nenhum imóvel cadastrado</h3>
-                    <p style={{ marginBottom: 'var(--space-lg)', fontSize: '0.9rem' }}>Adicione seus imóveis para acompanhar aluguéis e gastos.</p>
-                    <Link href="/properties/new" className="btn btn-primary">
-                        Cadastrar Primeiro Imóvel
-                    </Link>
+            {/* KPIs do Mês Atual */}
+            <section className="grid-kpi">
+                <div className="kpi-card">
+                    <span className="kpi-label">Previsto no Mês</span>
+                    <span className="kpi-value">{formatBRL(kpis.expected, { hide: hideValues })}</span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Recebido no Mês</span>
+                    <span className="kpi-value text-success">{formatBRL(kpis.received, { hide: hideValues })}</span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Lucro Líquido</span>
+                    <span className={`kpi-value ${kpis.net < 0 ? "text-danger" : "text-primary"}`}>
+                        {formatBRL(kpis.net, { hide: hideValues })}
+                    </span>
+                </div>
+                <div className="kpi-card">
+                    <span className="kpi-label">Com Atraso</span>
+                    <span className={`kpi-value ${kpis.overdueProps > 0 ? "text-danger" : "text-success"}`}>
+                        {kpis.overdueProps}
+                    </span>
+                </div>
+            </section>
+
+            {/* Busca & Filtros */}
+            <div
+                style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.75rem",
+                    marginBottom: "1.25rem",
+                }}
+            >
+                <div className="filter-pills">
+                    <button
+                        type="button"
+                        onClick={() => setFilter("ativos")}
+                        className={`filter-pill ${filter === "ativos" ? "filter-pill-active" : ""}`}
+                    >
+                        Ativos ({enriched.length - kpis.inactiveCount})
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setFilter("atrasados")}
+                        className={`filter-pill ${filter === "atrasados" ? "filter-pill-active" : ""}`}
+                    >
+                        Atrasados ({kpis.overdueProps})
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setFilter("pendentes")}
+                        className={`filter-pill ${filter === "pendentes" ? "filter-pill-active" : ""}`}
+                    >
+                        Pendentes
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setFilter("em_dia")}
+                        className={`filter-pill ${filter === "em_dia" ? "filter-pill-active" : ""}`}
+                    >
+                        Em dia
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setFilter("inativos")}
+                        className={`filter-pill ${filter === "inativos" ? "filter-pill-active" : ""}`}
+                    >
+                        Inativos ({kpis.inactiveCount})
+                    </button>
+                </div>
+
+                <div className="search-wrap" style={{ maxWidth: 280 }}>
+                    <Search size={15} className="search-icon" />
+                    <input
+                        type="text"
+                        placeholder="Buscar imóvel ou inquilino..."
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        className="search-input"
+                    />
+                </div>
+            </div>
+
+            {/* Grade de Cards */}
+            {filtered.length === 0 ? (
+                <div className="empty-state">
+                    <div className="empty-state-icon">
+                        <Building2 size={22} />
+                    </div>
+                    <div style={{ fontWeight: 600 }}>Nenhum imóvel encontrado</div>
+                    <p style={{ fontSize: "0.85rem" }}>
+                        {search
+                            ? "Tente limpar o termo de busca ou trocar o filtro."
+                            : "Cadastre seu primeiro imóvel para controlar aluguéis e gastos."}
+                    </p>
+                    {!search && filter === "ativos" && (
+                        <Link href="/properties/new" className="btn btn-primary btn-sm" style={{ marginTop: "0.5rem" }}>
+                            <Plus size={15} /> Cadastrar Imóvel
+                        </Link>
+                    )}
                 </div>
             ) : (
-                <div style={{ display: 'grid', gap: 'var(--space-md)' }}>
-                    {imoveis.filter(p => p.ativo).map((imovel) => (
-                        <PropertyCard key={imovel.id} imovel={imovel} />
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-}
+                <div className="grid-2">
+                    {filtered.map(({ imovel, summary }) => {
+                        const statusBadge = !imovel.ativo ? (
+                            <span className="badge badge-neutral">Inativo</span>
+                        ) : summary.primaryStatus === "atrasado" ? (
+                            <span className="badge badge-danger">{summary.overdueCount} Atrasado(s)</span>
+                        ) : summary.primaryStatus === "pendente" ? (
+                            <span className="badge badge-warning">Pendente</span>
+                        ) : (
+                            <span className="badge badge-success">Em dia</span>
+                        );
 
-function PropertyCard({ imovel }: { imovel: Imovel }) {
-    const { imoveisPagamentos, receberPagamento, adicionarGasto, deletarImovel } = useApp();
-    const [showGastoModal, setShowGastoModal] = useState(false);
-    const [showDeleteModal, setShowDeleteModal] = useState(false);
-    const [gastoDesc, setGastoDesc] = useState("");
-    const [gastoValor, setGastoValor] = useState("");
-    const [isSavingGasto, setIsSavingGasto] = useState(false);
+                        return (
+                            <article key={imovel.id} className="card" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
+                                    <div style={{ minWidth: 0 }}>
+                                        <Link
+                                            href={`/properties/${imovel.id}`}
+                                            style={{ fontSize: "1.08rem", fontWeight: 700, color: "var(--text-primary)" }}
+                                        >
+                                            {imovel.nome}
+                                        </Link>
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                flexWrap: "wrap",
+                                                gap: "0.65rem",
+                                                marginTop: "0.25rem",
+                                                fontSize: "0.8rem",
+                                                color: "var(--text-secondary)",
+                                            }}
+                                        >
+                                            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
+                                                <User size={13} /> {imovel.cliente_nome || "Sem inquilino"}
+                                            </span>
+                                            <span className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
+                                                <Calendar size={13} /> Dia {imovel.dia_pagamento}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    {statusBadge}
+                                </div>
 
-    // STRICT TIME SOURCE
-    // STRICT TIME SOURCE
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
+                                <div
+                                    className="card-subtle"
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        padding: "0.75rem 0.9rem",
+                                    }}
+                                >
+                                    <div>
+                                        <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                                            Aluguel Mensal
+                                        </div>
+                                        <div className="mono" style={{ fontSize: "1.2rem", fontWeight: 800 }}>
+                                            {formatBRL(Number(imovel.valor_aluguel), { hide: hideValues })}
+                                        </div>
+                                    </div>
+                                    {summary.currentMonthExpenses > 0 && (
+                                        <div style={{ textAlign: "right" }}>
+                                            <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
+                                                Gastos Mês
+                                            </div>
+                                            <div className="mono text-danger" style={{ fontSize: "0.95rem", fontWeight: 700 }}>
+                                                -{formatBRL(summary.currentMonthExpenses, { hide: hideValues })}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
 
-    const currentMesRef = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
-    const currentMonthName = now.toLocaleString('pt-BR', { month: 'long' });
+                                {/* Timeline Anual 12 Meses */}
+                                <div>
+                                    <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "0.4rem", fontWeight: 600 }}>
+                                        Histórico {nowBrt.year}
+                                    </div>
+                                    <div
+                                        style={{
+                                            display: "grid",
+                                            gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                                            gap: "0.28rem",
+                                        }}
+                                    >
+                                        {summary.yearTimeline.map((cell) => {
+                                            const bg =
+                                                cell.status === "pago"
+                                                    ? "var(--success-soft)"
+                                                    : cell.status === "atrasado"
+                                                        ? "var(--danger-soft)"
+                                                        : cell.status === "pendente"
+                                                            ? "var(--warning-soft)"
+                                                            : "rgba(255,255,255,0.03)";
+                                            const color =
+                                                cell.status === "pago"
+                                                    ? "var(--success)"
+                                                    : cell.status === "atrasado"
+                                                        ? "var(--danger)"
+                                                        : cell.status === "pendente"
+                                                            ? "var(--warning)"
+                                                            : "var(--text-muted)";
+                                            const border =
+                                                cell.status === "pago"
+                                                    ? "var(--success-border)"
+                                                    : cell.status === "atrasado"
+                                                        ? "var(--danger-border)"
+                                                        : cell.status === "pendente"
+                                                            ? "var(--warning-border)"
+                                                            : "var(--border-subtle)";
 
-    // 1. Get all payments for this property
-    const myPayments = imoveisPagamentos.filter(p => p.imovel_id === imovel.id);
+                                            return (
+                                                <div
+                                                    key={cell.ym}
+                                                    title={`${cell.label}/${nowBrt.year}: ${cell.status.toUpperCase()} (${formatBRL(cell.amount)})`}
+                                                    style={{
+                                                        height: 28,
+                                                        borderRadius: "0.4rem",
+                                                        background: bg,
+                                                        color,
+                                                        border: `1px solid ${border}`,
+                                                        display: "flex",
+                                                        alignItems: "center",
+                                                        justifyContent: "center",
+                                                        fontSize: "0.68rem",
+                                                        fontWeight: 700,
+                                                    }}
+                                                >
+                                                    {cell.shortLetter}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
 
-    // 2. Timeline Data
-    const months = Array.from({ length: 12 }, (_, i) => i);
-    const timelineData = months.map(mIndex => {
-        const d = new Date(currentYear, mIndex, 1);
-        const label = d.toLocaleString('pt-BR', { month: 'short' }).replace('.', '');
-        const targetMesRef = `${currentYear}-${String(mIndex + 1).padStart(2, '0')}`;
-
-        const payment = imoveisPagamentos.find(p => p.imovel_id === imovel.id && p.mes_referencia === targetMesRef);
-        const isPaid = payment?.status === 'pago';
-
-        return { label, isPaid, isCurrent: mIndex === currentMonth };
-    });
-
-    // OVERDUE LOGIC (Strict Text Comparison)
-    const overduePayments = myPayments.filter(p =>
-        (p.status === 'atrasado') ||
-        (p.status === 'pendente' && p.mes_referencia < currentMesRef)
-    );
-    const overdueCount = overduePayments.length;
-
-    // Current Month Status
-    const currentMonthPayment = myPayments.find(p => p.mes_referencia === currentMesRef);
-    const isCurrentPaid = currentMonthPayment?.status === 'pago';
-
-    // LOGIC:
-    // 1. If overdue > 0 -> RED "Atrasados"
-    // 2. If no overdue, but current is not paid -> YELLOW "Pendente"
-    // 3. If no overdue AND current paid -> GREEN "Em dia"
-
-    let statusBadge;
-    if (overdueCount > 0) {
-        statusBadge = (
-            <div style={{
-                fontSize: '0.75rem', fontWeight: '800', padding: '4px 10px', borderRadius: '12px',
-                background: 'var(--color-danger)', color: 'white', display: 'flex', alignItems: 'center', gap: '4px'
-            }}>
-                <AlertCircle size={12} fill="white" color="var(--color-danger)" />
-                {overdueCount} {overdueCount === 1 ? 'Atrasado' : 'Atrasados'}
-            </div>
-        );
-    } else if (!isCurrentPaid) {
-        statusBadge = (
-            <div style={{
-                fontSize: '0.75rem', fontWeight: '800', padding: '4px 10px', borderRadius: '12px',
-                background: 'var(--color-warning)', color: 'white', display: 'flex', alignItems: 'center', gap: '4px'
-            }}>
-                <AlertCircle size={12} fill="white" color="var(--color-warning)" />
-                Pendente
-            </div>
-        );
-    } else {
-        statusBadge = (
-            <div style={{
-                fontSize: '0.75rem', fontWeight: '800', padding: '4px 10px', borderRadius: '12px',
-                background: 'var(--color-success)', color: 'white', display: 'flex', alignItems: 'center', gap: '4px'
-            }}>
-                <CheckCircle size={12} />
-                Em dia
-            </div>
-        );
-    }
-
-    const handleSaveGasto = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!gastoDesc || !gastoValor) return;
-        setIsSavingGasto(true);
-        try {
-            await adicionarGasto({
-                imovel_id: imovel.id,
-                mes_ref: currentMesRef,
-                descricao: gastoDesc,
-                valor: parseFloat(gastoValor.replace(',', '.'))
-            });
-            setShowGastoModal(false);
-            setGastoDesc("");
-            setGastoValor("");
-        } finally {
-            setIsSavingGasto(false);
-        }
-    };
-
-    const handleDeleteImovel = async () => {
-        try {
-            await deletarImovel(imovel.id);
-            setShowDeleteModal(false);
-        } catch (error) {
-            console.error(error);
-        }
-    };
-
-    return (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid var(--color-border)', borderLeft: overdueCount > 0 ? '4px solid var(--color-danger)' : undefined }}>
-            <div style={{
-                background: 'var(--color-surface-2)',
-                padding: '12px 16px',
-                borderBottom: '1px solid var(--color-border)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '8px'
-            }}>
-                <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
-                    {timelineData.map((t, idx) => (
-                        <div key={idx} style={{
-                            width: '20px', height: '20px', borderRadius: '50%',
-                            background: t.isPaid ? 'var(--color-success)' : 'var(--color-border)',
-                            color: t.isPaid ? 'white' : 'var(--color-text-tertiary)',
-                            fontSize: '0.6rem', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            fontWeight: 'bold', border: t.isCurrent ? '2px solid var(--color-text-primary)' : 'none',
-                            opacity: t.isPaid || t.isCurrent ? 1 : 0.4
-                        }}>
-                            {t.label[0]}
-                        </div>
-                    ))}
-                </div>
-
-                {statusBadge}
-            </div>
-
-            <div style={{ padding: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
-                    <div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '800', color: 'var(--color-text-primary)' }}>
-                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(imovel.valor_aluguel)}
-                        </div>
-                        <h3 style={{ fontSize: '0.95rem', fontWeight: '600' }}>{imovel.nome}</h3>
-                        {imovel.cliente_nome && (
-                            <div style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-primary)' }}></span>
-                                {imovel.cliente_nome}
-                            </div>
-                        )}
-                    </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: '6px', width: '100%', flexWrap: 'wrap' }}>
-                    <Link href={`/properties/${imovel.id}`} className="btn" style={{ background: 'var(--color-surface-2)', fontSize: '0.75rem', fontWeight: 600, border: '1px solid var(--color-border)', justifyContent: 'center', flex: '1 1 auto', padding: '8px 10px' }}>
-                        Ver Dados
-                    </Link>
-                    <Link href={`/properties/${imovel.id}/edit`} className="btn" style={{ background: 'var(--color-surface-2)', fontSize: '0.75rem', fontWeight: 600, border: '1px solid var(--color-border)', justifyContent: 'center', flex: '1 1 auto', padding: '8px 10px' }}>
-                        Editar
-                    </Link>
-                    <Link href={`/properties/${imovel.id}`} className="btn" style={{ background: 'var(--color-primary)', color: 'white', fontSize: '0.75rem', fontWeight: 700, border: 'none', justifyContent: 'center', flex: '1 1 auto', padding: '8px 10px' }}>
-                        Pagamentos
-                    </Link>
-                </div>
-            </div>
-
-
-            {/* QUICK GASTO MODAL */}
-            {showGastoModal && (
-                <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
-                    <div className="card" style={{ width: '100%', maxWidth: '350px', background: 'white', padding: '20px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
-                            <h3 style={{ fontSize: '1.1rem' }}>Novo Gasto - {currentMonthName}</h3>
-                            <button onClick={() => setShowGastoModal(false)} style={{ background: 'none', border: 'none' }}><X size={20} /></button>
-                        </div>
-                        <form onSubmit={handleSaveGasto}>
-                            <div className="form-group">
-                                <label className="label">Descrição</label>
-                                <input type="text" className="input" value={gastoDesc} onChange={e => setGastoDesc(e.target.value)} required placeholder="Ex: Reforma cano" />
-                            </div>
-                            <div className="form-group">
-                                <label className="label">Valor (R$)</label>
-                                <input type="number" step="0.01" className="input" value={gastoValor} onChange={e => setGastoValor(e.target.value)} required placeholder="0,00" />
-                            </div>
-                            <button disabled={isSavingGasto} type="submit" className="btn btn-primary btn-full" style={{ marginTop: '10px' }}>
-                                {isSavingGasto ? 'Salvando...' : 'Salvar Gasto'}
-                            </button>
-                        </form>
-                    </div>
+                                {/* 3 Ações Distintas */}
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "auto" }}>
+                                    <Link href={`/properties/${imovel.id}`} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
+                                        Gerenciar <ArrowUpRight size={14} />
+                                    </Link>
+                                    <Link href={`/properties/${imovel.id}/edit`} className="btn btn-secondary btn-sm">
+                                        <Edit3 size={14} /> Editar
+                                    </Link>
+                                    <button
+                                        type="button"
+                                        onClick={() => setExpenseTarget(imovel)}
+                                        className="btn btn-secondary btn-sm"
+                                        title="Lançar gasto rápido"
+                                    >
+                                        <Receipt size={14} /> + Gasto
+                                    </button>
+                                </div>
+                            </article>
+                        );
+                    })}
                 </div>
             )}
 
-            {/* DELETE CONFIRMATION MODAL */}
-            <DeleteConfirmModal
-                isOpen={showDeleteModal}
-                onClose={() => setShowDeleteModal(false)}
-                onConfirm={handleDeleteImovel}
-                itemName={imovel.nome}
-                itemType="Imóvel"
+            <ExpenseModal
+                isOpen={Boolean(expenseTarget)}
+                onClose={() => setExpenseTarget(null)}
+                propertyName={expenseTarget?.nome}
+                defaultMonthYm={nowBrt.yearMonth}
+                onSave={async ({ descricao, valor, categoria, mesRef }) => {
+                    if (!expenseTarget) return;
+                    await adicionarGasto({
+                        imovel_id: expenseTarget.id,
+                        descricao,
+                        valor,
+                        categoria,
+                        mes_ref: mesRef,
+                    });
+                }}
             />
         </div>
     );

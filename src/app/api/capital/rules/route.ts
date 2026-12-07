@@ -1,170 +1,201 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireAuthenticatedUser } from '@/lib/apiAuth';
+import { TaxEngine } from '@/engine/taxEngine';
+import { getTodayBRT } from '@/utils/dateBrt';
+import type { TaxRulesConfig } from '@/engine/types';
 
-export async function GET() {
+export async function GET(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
-        const { data: products, error: pErr } = await supabaseAdmin.from('products').select('*, bank:banks(*)');
-        const { data: versions, error: vErr } = await supabaseAdmin.from('product_rule_versions').select('*, tax_rules_config(*)');
+        const [banksRes, productsRes, versionsRes, taxRes] = await Promise.all([
+            supabaseAdmin.from('banks').select('*').eq('active', true).order('name'),
+            supabaseAdmin.from('products').select('*').eq('active', true).order('name'),
+            supabaseAdmin.from('product_rule_versions').select('*').order('version_number', { ascending: false }),
+            supabaseAdmin.from('tax_rules_config').select('*'),
+        ]);
 
-        if (pErr) throw pErr;
-        if (vErr) throw vErr;
+        if (banksRes.error) throw banksRes.error;
+        if (productsRes.error) throw productsRes.error;
+        if (versionsRes.error) throw versionsRes.error;
 
-        return NextResponse.json({ success: true, products, versions });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        const banks = banksRes.data || [];
+        const products = productsRes.data || [];
+        const versions = versionsRes.data || [];
+        const taxConfigs = (taxRes.data || []) as TaxRulesConfig[];
+
+        const banksMap = new Map(banks.map((b) => [b.id, b]));
+        const productsMap = new Map(products.map((p) => [p.id, p]));
+        const taxMap = new Map(taxConfigs.map((t) => [t.id, t]));
+
+        const rules = versions
+            .filter((v) => productsMap.has(v.product_id))
+            .map((v) => {
+                const product = productsMap.get(v.product_id)!;
+                const bank = banksMap.get(product.bank_id);
+                const taxConfig = taxMap.get(v.tax_rule_id);
+                return {
+                    ...v,
+                    product,
+                    bank,
+                    tax_rules_config: taxConfig || null,
+                    tax_regime: TaxEngine.resolveTaxRegime(taxConfig),
+                };
+            });
+
+        return NextResponse.json({
+            banks,
+            products,
+            rules,
+            tax_configs: taxConfigs,
+        });
+    } catch (err) {
+        console.error('Error in GET /api/capital/rules:', err);
+        return NextResponse.json({ error: 'Falha ao carregar regras e produtos.' }, { status: 500 });
     }
 }
 
+async function resolveTaxRuleId(regime: string): Promise<string | null> {
+    const { data: configs } = await supabaseAdmin.from('tax_rules_config').select('*');
+    const list = (configs || []) as TaxRulesConfig[];
+
+    const normalized = String(regime || 'STANDARD').toUpperCase();
+    for (const cfg of list) {
+        if (TaxEngine.resolveTaxRegime(cfg) === normalized) {
+            return cfg.id;
+        }
+    }
+
+    // Cria a configuração de imposto se ainda não existir no catálogo
+    const newCode =
+        normalized === 'EXEMPT'
+            ? 'RF_ISENTO'
+            : normalized === 'NO_IOF'
+                ? 'RF_NO_IOF'
+                : 'RF_PADRAO';
+    const newName =
+        normalized === 'EXEMPT'
+            ? 'Isento (LCI / LCA)'
+            : normalized === 'NO_IOF'
+                ? 'Isento de IOF (IR Regressivo)'
+                : 'Renda Fixa Padrão (IOF + IR)';
+
+    const { data: created } = await supabaseAdmin
+        .from('tax_rules_config')
+        .insert({
+            code: newCode,
+            name: newName,
+            is_exempt: normalized === 'EXEMPT',
+            iof_table_json: normalized === 'STANDARD' ? { 1: 96, 30: 0 } : {},
+            ir_table_json: normalized === 'EXEMPT' ? {} : { 180: 22.5, 360: 20, 720: 17.5, 99999: 15 },
+        })
+        .select('id')
+        .single();
+
+    return created?.id || list[0]?.id || null;
+}
+
 export async function POST(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const body = await request.json();
-        const { bank_id, name, indexer_percentage, tier_cap_limit, tier_secondary_percentage, tax_type } = body;
+        const bankId = String(body.bank_id || '').trim();
+        const productName = String(body.product_name || body.name || '').trim();
+        const indexerPercentage = Number(body.indexer_percentage ?? body.cdi_multiplier ?? 100);
+        const tierCapLimit = body.tier_cap_limit ? Number(body.tier_cap_limit) : null;
+        const tierSecondaryPercentage = body.tier_secondary_percentage
+            ? Number(body.tier_secondary_percentage)
+            : null;
+        const taxRegime = String(body.tax_regime || 'STANDARD').toUpperCase();
 
-        if (!bank_id || !name || !indexer_percentage) {
-            return NextResponse.json({ error: 'Instituição (bank_id), Nome do produto e % CDI são obrigatórios' }, { status: 400 });
+        if (!bankId || !productName) {
+            return NextResponse.json({ error: 'Banco e nome do produto são obrigatórios.' }, { status: 400 });
+        }
+        if (!Number.isFinite(indexerPercentage) || indexerPercentage <= 0 || indexerPercentage > 500) {
+            return NextResponse.json({ error: 'Percentual do CDI inválido.' }, { status: 400 });
         }
 
-        const productCode = `${name.replace(/\s+/g, '_').toUpperCase()}_${Date.now()}`;
+        const productCode = `${productName
+            .toUpperCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^A-Z0-9]+/g, '_')
+            .slice(0, 20)}_${Date.now().toString().slice(-4)}`;
 
-        // 1. Insert Product
-        const { data: product, error: pErr } = await supabaseAdmin
+        const { data: product, error: prodErr } = await supabaseAdmin
             .from('products')
             .insert({
-                bank_id,
-                name: name.trim(),
+                bank_id: bankId,
+                name: productName,
                 product_code: productCode,
-                active: true
+                active: true,
             })
             .select()
             .single();
 
-        if (pErr) throw pErr;
+        if (prodErr) throw prodErr;
 
-        // Determine tax rule ID based on user selection (STANDARD, NO_IOF, EXEMPT)
-        let taxRuleId = '88888888-8888-8888-8888-888888888888';
+        const taxRuleId = await resolveTaxRuleId(taxRegime);
 
-        if (tax_type === 'NO_IOF') {
-            const { data: noIofRule } = await supabaseAdmin
-                .from('tax_rules_config')
-                .select('id')
-                .eq('code', 'NO_IOF_WITH_IR')
-                .maybeSingle();
-
-            if (noIofRule) {
-                taxRuleId = noIofRule.id;
-            } else {
-                const { data: createdRule } = await supabaseAdmin
-                    .from('tax_rules_config')
-                    .insert({
-                        id: '77777777-7777-7777-7777-777777777777',
-                        code: 'NO_IOF_WITH_IR',
-                        name: 'Isento de IOF (Apenas IR Regressivo)',
-                        is_exempt: false,
-                        iof_table_json: {},
-                        ir_table_json: { "180": 0.225, "360": 0.20, "720": 0.175, "9999": 0.15 }
-                    })
-                    .select()
-                    .single();
-                if (createdRule) taxRuleId = createdRule.id;
-            }
-        } else if (tax_type === 'EXEMPT') {
-            const { data: exemptRule } = await supabaseAdmin
-                .from('tax_rules_config')
-                .select('id')
-                .eq('code', 'EXEMPT_ALL')
-                .maybeSingle();
-
-            if (exemptRule) {
-                taxRuleId = exemptRule.id;
-            } else {
-                const { data: createdRule } = await supabaseAdmin
-                    .from('tax_rules_config')
-                    .insert({
-                        id: '99999999-9999-9999-9999-999999999999',
-                        code: 'EXEMPT_ALL',
-                        name: '100% Isento de Impostos (LCI/LCA)',
-                        is_exempt: true,
-                        iof_table_json: {},
-                        ir_table_json: {}
-                    })
-                    .select()
-                    .single();
-                if (createdRule) taxRuleId = createdRule.id;
-            }
-        } else {
-            // STANDARD: CDB Padrão (IOF + IR)
-            const { data: stdRule } = await supabaseAdmin
-                .from('tax_rules_config')
-                .select('id')
-                .eq('code', 'STANDARD_CDB_IOF_IR')
-                .maybeSingle();
-            if (stdRule) taxRuleId = stdRule.id;
-        }
-
-        // 2. Prepare payload for Rule Version
-        const insertPayload: any = {
-            product_id: product.id,
-            version_number: 1,
-            valid_from: new Date().toISOString(),
-            indexer_code: 'CDI',
-            indexer_percentage: parseFloat(indexer_percentage),
-            day_count_convention: 'BUSINESS_252',
-            tax_rule_id: taxRuleId
-        };
-
-        if (tier_cap_limit) {
-            insertPayload.tier_cap_limit = parseFloat(tier_cap_limit);
-        }
-        if (tier_secondary_percentage) {
-            insertPayload.tier_secondary_percentage = parseFloat(tier_secondary_percentage);
-        }
-
-        let { data: version, error: vErr } = await supabaseAdmin
+        const { data: ruleVersion, error: ruleErr } = await supabaseAdmin
             .from('product_rule_versions')
-            .insert(insertPayload)
+            .insert({
+                product_id: product.id,
+                version_number: 1,
+                valid_from: getTodayBRT(),
+                indexer_code: 'CDI',
+                indexer_percentage: indexerPercentage,
+                day_count_convention: 'BUSINESS_252',
+                tax_rule_id: taxRuleId,
+                allows_partial_withdrawals: true,
+                rounding_mode: 'HALF_EVEN',
+                tier_cap_limit: tierCapLimit && tierCapLimit > 0 ? tierCapLimit : null,
+                tier_secondary_percentage:
+                    tierCapLimit && tierCapLimit > 0 ? (tierSecondaryPercentage || 100) : null,
+            })
             .select()
             .single();
 
-        // Safe fallback if tier_cap_limit column does not exist yet in DB schema
-        if (vErr && (vErr.message?.includes('tier_cap_limit') || vErr.code === 'PGRST204')) {
-            delete insertPayload.tier_cap_limit;
-            delete insertPayload.tier_secondary_percentage;
+        if (ruleErr) throw ruleErr;
 
-            const fallbackRes = await supabaseAdmin
-                .from('product_rule_versions')
-                .insert(insertPayload)
-                .select()
-                .single();
-
-            version = fallbackRes.data;
-            vErr = fallbackRes.error;
-        }
-
-        if (vErr) throw vErr;
-
-        return NextResponse.json({ success: true, product, version });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ product, rule: ruleVersion }, { status: 201 });
+    } catch (err) {
+        console.error('Error in POST /api/capital/rules:', err);
+        return NextResponse.json({ error: 'Falha ao cadastrar produto/regra.' }, { status: 500 });
     }
 }
 
 export async function DELETE(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const { searchParams } = new URL(request.url);
-        const id = searchParams.get('id');
+        const productId = searchParams.get('product_id');
+        const ruleId = searchParams.get('id');
 
-        if (!id) {
-            return NextResponse.json({ error: 'ID do produto é obrigatório' }, { status: 400 });
+        const targetProductId = productId || (ruleId
+            ? (await supabaseAdmin.from('product_rule_versions').select('product_id').eq('id', ruleId).maybeSingle()).data?.product_id
+            : null);
+
+        if (!targetProductId) {
+            return NextResponse.json({ error: 'ID do produto ou regra ausente.' }, { status: 400 });
         }
 
+        // Soft-delete do produto para não quebrar FK de lotes históricos
         const { error } = await supabaseAdmin
             .from('products')
-            .delete()
-            .eq('id', id);
+            .update({ active: false })
+            .eq('id', targetProductId);
 
         if (error) throw error;
         return NextResponse.json({ success: true });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    } catch (err) {
+        console.error('Error in DELETE /api/capital/rules:', err);
+        return NextResponse.json({ error: 'Falha ao remover produto.' }, { status: 500 });
     }
 }

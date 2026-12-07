@@ -1,73 +1,74 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireAuthenticatedUser } from '@/lib/apiAuth';
+import { buildUserScopeOr } from '@/services/capitalService';
+import { RoundingEngine } from '@/engine/roundingEngine';
 
-export async function GET() {
+export async function GET(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
-        const { data: rows, error } = await supabaseAdmin
+        const { data: userLots } = await supabaseAdmin
+            .from('investment_lots')
+            .select('id')
+            .or(buildUserScopeOr(auth.user.id));
+
+        const lotIds = (userLots || []).map((l) => l.id);
+        if (lotIds.length === 0) {
+            return NextResponse.json({ history: [] });
+        }
+
+        const { data: snapshots, error } = await supabaseAdmin
             .from('daily_snapshots')
-            .select(`
-                *,
-                lot:investment_lots (
-                    *,
-                    rule_version:product_rule_versions (
-                        *,
-                        product:products (
-                            *,
-                            bank:banks (*)
-                        )
-                    )
-                )
-            `)
-            .order('snapshot_date', { ascending: true });
+            .select('*')
+            .in('lot_id', lotIds)
+            .order('snapshot_date', { ascending: false })
+            .limit(400);
 
         if (error) throw error;
 
-        // Group by snapshot_date
-        const historyByDate: Record<string, {
-            snapshot_date: string;
-            total_net_balance: number;
-            total_gross_balance: number;
-            total_daily_yield_net: number;
-            total_iof_accumulated: number;
-            total_ir_accumulated: number;
-            lot_count: number;
-            bank_balances: Record<string, { bank_name: string; net_balance: number }>;
-        }> = {};
-
-        (rows || []).forEach((row: any) => {
-            const date = row.snapshot_date;
-            if (!historyByDate[date]) {
-                historyByDate[date] = {
-                    snapshot_date: date,
-                    total_net_balance: 0,
-                    total_gross_balance: 0,
-                    total_daily_yield_net: 0,
-                    total_iof_accumulated: 0,
-                    total_ir_accumulated: 0,
-                    lot_count: 0,
-                    bank_balances: {}
-                };
+        const byDate = new Map<
+            string,
+            {
+                date: string;
+                net_balance: number;
+                gross_balance: number;
+                net_yield_day: number;
+                iof_accumulated: number;
+                ir_accumulated: number;
+                cdi_used: number;
+                lot_count: number;
             }
+        >();
 
-            const item = historyByDate[date];
-            item.total_net_balance += Number(row.net_balance || 0);
-            item.total_gross_balance += Number(row.gross_balance || 0);
-            item.total_daily_yield_net += Number(row.net_yield_day || 0);
-            item.total_iof_accumulated += Number(row.iof_accumulated || 0);
-            item.total_ir_accumulated += Number(row.ir_accumulated || 0);
-            item.lot_count += 1;
+        for (const s of snapshots || []) {
+            const d = String(s.snapshot_date).slice(0, 10);
+            const existing = byDate.get(d) || {
+                date: d,
+                net_balance: 0,
+                gross_balance: 0,
+                net_yield_day: 0,
+                iof_accumulated: 0,
+                ir_accumulated: 0,
+                cdi_used: Number(s.cdi_used) || 0,
+                lot_count: 0,
+            };
 
-            const bankName = row.lot?.rule_version?.product?.bank?.name || 'Banco';
-            if (!item.bank_balances[bankName]) {
-                item.bank_balances[bankName] = { bank_name: bankName, net_balance: 0 };
-            }
-            item.bank_balances[bankName].net_balance += Number(row.net_balance || 0);
-        });
+            existing.net_balance = RoundingEngine.round(existing.net_balance + (Number(s.net_balance) || 0), 2);
+            existing.gross_balance = RoundingEngine.round(existing.gross_balance + (Number(s.gross_balance) || 0), 2);
+            existing.net_yield_day = RoundingEngine.round(existing.net_yield_day + (Number(s.net_yield_day) || 0), 2);
+            existing.iof_accumulated = RoundingEngine.round(existing.iof_accumulated + (Number(s.iof_accumulated) || 0), 2);
+            existing.ir_accumulated = RoundingEngine.round(existing.ir_accumulated + (Number(s.ir_accumulated) || 0), 2);
+            existing.lot_count += 1;
 
-        const history = Object.values(historyByDate);
+            byDate.set(d, existing);
+        }
 
-        return NextResponse.json({ success: true, history, raw_snapshots: rows });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        const history = Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
+        return NextResponse.json({ history });
+    } catch (err) {
+        console.error('Error in GET /api/capital/history:', err);
+        return NextResponse.json({ error: 'Falha ao carregar histórico de snapshots.' }, { status: 500 });
     }
 }

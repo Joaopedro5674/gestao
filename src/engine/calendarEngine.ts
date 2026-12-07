@@ -1,68 +1,127 @@
 /**
- * Banking Calendar Engine for evaluating business days (252 basis)
- * skipping weekends and ANBIMA/B3 national holidays.
+ * Calendário Financeiro Brasileiro (ANBIMA / B3) com cálculo dinâmico de feriados para qualquer ano.
  */
-export class BankingCalendarEngine {
-    private holidaysSet: Set<string>;
+export class CalendarEngine {
+    private customHolidays: Set<string>;
+    private computedYearCache: Map<number, Set<string>> = new Map();
 
     constructor(holidaysList: string[] = []) {
-        this.holidaysSet = new Set(holidaysList);
+        this.customHolidays = new Set(holidaysList.map((d) => d.slice(0, 10)));
     }
 
     /**
-     * Checks if a specific date (YYYY-MM-DD) is a banking business day.
+     * Algoritmo Meeus/Jones/Butcher para Páscoa gregoriana (retorna Date UTC).
      */
+    private static getEasterDateUTC(year: number): Date {
+        const a = year % 19;
+        const b = Math.floor(year / 100);
+        const c = year % 100;
+        const d = Math.floor(b / 4);
+        const e = b % 4;
+        const f = Math.floor((b + 8) / 25);
+        const g = Math.floor((b - f + 1) / 3);
+        const h = (19 * a + b - d - g + 15) % 30;
+        const i = Math.floor(c / 4);
+        const k = c % 4;
+        const l = (32 + 2 * e + 2 * i - h - k) % 7;
+        const m = Math.floor((a + 11 * h + 22 * l) / 451);
+        const month = Math.floor((h + l - 7 * m + 114) / 31); // 3=Março, 4=Abril
+        const day = ((h + l - 7 * m + 114) % 31) + 1;
+        return new Date(Date.UTC(year, month - 1, day));
+    }
+
+    private static addDaysUTC(date: Date, days: number): string {
+        const d = new Date(date.getTime() + days * 86400000);
+        return d.toISOString().slice(0, 10);
+    }
+
+    private getYearHolidays(year: number): Set<string> {
+        const cached = this.computedYearCache.get(year);
+        if (cached) return cached;
+
+        const easter = CalendarEngine.getEasterDateUTC(year);
+        const set = new Set<string>([
+            `${year}-01-01`, // Confraternização Universal
+            CalendarEngine.addDaysUTC(easter, -48), // Carnaval (Segunda)
+            CalendarEngine.addDaysUTC(easter, -47), // Carnaval (Terça)
+            CalendarEngine.addDaysUTC(easter, -2),  // Sexta-Feira Santa
+            `${year}-04-21`, // Tiradentes
+            `${year}-05-01`, // Dia do Trabalho
+            CalendarEngine.addDaysUTC(easter, 60),  // Corpus Christi
+            `${year}-09-07`, // Independência do Brasil
+            `${year}-10-12`, // Nossa Senhora Aparecida
+            `${year}-11-02`, // Finados
+            `${year}-11-15`, // Proclamação da República
+            `${year}-12-25`, // Natal
+        ]);
+
+        if (year >= 2024) {
+            set.add(`${year}-11-20`); // Dia da Consciência Negra (Feriado Nacional Lei 14.759/2023)
+        }
+
+        this.computedYearCache.set(year, set);
+        return set;
+    }
+
+    public isHoliday(dateStr: string): boolean {
+        const clean = dateStr.slice(0, 10);
+        if (this.customHolidays.has(clean)) return true;
+        const year = Number(clean.slice(0, 4));
+        if (!year) return false;
+        return this.getYearHolidays(year).has(clean);
+    }
+
+    public isWeekend(dateStr: string): boolean {
+        const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+        const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        return dayOfWeek === 0 || dayOfWeek === 6;
+    }
+
     public isBusinessDay(dateStr: string): boolean {
-        const date = new Date(dateStr + 'T12:00:00');
-        if (isNaN(date.getTime())) return false;
-
-        const dayOfWeek = date.getDay();
-        // 0 = Sunday, 6 = Saturday
-        if (dayOfWeek === 0 || dayOfWeek === 6) {
-            return false;
-        }
-
-        // Check if national banking holiday
-        const formatted = dateStr.split('T')[0];
-        if (this.holidaysSet.has(formatted)) {
-            return false;
-        }
-
-        return true;
+        return !this.isWeekend(dateStr) && !this.isHoliday(dateStr);
     }
 
-    /**
-     * Calculates total calendar days between two dates.
-     */
     public getCalendarDays(startDateStr: string, endDateStr: string): number {
-        const start = new Date(startDateStr + 'T12:00:00');
-        const end = new Date(endDateStr + 'T12:00:00');
-        if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-
-        const diff = end.getTime() - start.getTime();
-        return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
+        const [y1, m1, d1] = startDateStr.slice(0, 10).split('-').map(Number);
+        const [y2, m2, d2] = endDateStr.slice(0, 10).split('-').map(Number);
+        const utc1 = Date.UTC(y1, m1 - 1, d1);
+        const utc2 = Date.UTC(y2, m2 - 1, d2);
+        return Math.max(0, Math.round((utc2 - utc1) / 86400000));
     }
 
     /**
-     * Calculates total banking business days between two dates (inclusive of end date if business day).
+     * Lista todos os dias úteis no intervalo (startDate, endDate] — padrão Renda Fixa Brasil.
      */
-    public getBusinessDays(startDateStr: string, endDateStr: string): number {
-        const start = new Date(startDateStr + 'T12:00:00');
-        const end = new Date(endDateStr + 'T12:00:00');
-        if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) return 0;
+    public getBusinessDaysList(startDateStr: string, endDateStr: string): string[] {
+        if (endDateStr <= startDateStr) return [];
+        const [y1, m1, d1] = startDateStr.slice(0, 10).split('-').map(Number);
+        const [y2, m2, d2] = endDateStr.slice(0, 10).split('-').map(Number);
+        let cur = Date.UTC(y1, m1 - 1, d1) + 86400000; // dia seguinte ao aporte
+        const end = Date.UTC(y2, m2 - 1, d2);
 
-        let businessDaysCount = 0;
-        const current = new Date(start);
-        current.setDate(current.getDate() + 1); // Start counting from day after deposit
-
-        while (current <= end) {
-            const currentStr = current.toISOString().split('T')[0];
-            if (this.isBusinessDay(currentStr)) {
-                businessDaysCount++;
+        const list: string[] = [];
+        while (cur <= end) {
+            const iso = new Date(cur).toISOString().slice(0, 10);
+            if (this.isBusinessDay(iso)) {
+                list.push(iso);
             }
-            current.setDate(current.getDate() + 1);
+            cur += 86400000;
         }
+        return list;
+    }
 
-        return businessDaysCount;
+    public getBusinessDays(startDateStr: string, endDateStr: string): number {
+        return this.getBusinessDaysList(startDateStr, endDateStr).length;
+    }
+
+    public getPreviousBusinessDay(dateStr: string): string {
+        const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+        let cur = Date.UTC(y, m - 1, d) - 86400000;
+        for (let i = 0; i < 15; i++) {
+            const iso = new Date(cur).toISOString().slice(0, 10);
+            if (this.isBusinessDay(iso)) return iso;
+            cur -= 86400000;
+        }
+        return dateStr.slice(0, 10);
     }
 }

@@ -1,168 +1,310 @@
-import { useApp } from "@/context/AppContext";
-import { ExportDataRow } from "@/utils/exportUtils";
-import { supabase } from "@/lib/supabaseClient";
-import { useState, useEffect } from "react";
+"use client";
 
-export interface RentalSpreadsheetRow extends ExportDataRow {
-    property: string;
-    address: string;
-    phone: string;
-    month: string;
+import { useMemo } from "react";
+import { useApp } from "@/context/AppContext";
+import { formatDateBR, formatMonthYearBR, getNowBRT } from "@/utils/dateBrt";
+import { getLoanStatusSummary } from "@/utils/loanEngine";
+import { getRentPaymentStatus } from "@/utils/propertyEngine";
+import { roundMoney } from "@/utils/formatters";
+
+export interface RentalSpreadsheetRow {
+    id: string;
+    propertyId: string;
+    propertyName: string;
+    tenantName: string;
+    monthRef: string;      // YYYY-MM
+    monthLabel: string;
+    dueDateStr: string;
     rentValue: number;
-    status: string;
-    paymentDate: string;
-    revenue: number;
     expenses: number;
     netProfit: number;
+    status: "Pago" | "Atrasado" | "Pendente";
+    paidDate: string | null;
 }
 
-export interface LoanSpreadsheetRow extends ExportDataRow {
-    client: string;
-    phone: string;
+export interface LoanSpreadsheetRow {
+    id: string;
+    clientName: string;
+    modality: "Comum" | "Juros Mensais" | "Cartão NIS";
     principal: number;
-    rate: string;
+    rate: number;
     days: number;
     interest: number;
     total: number;
-    status: string;
+    paidAmount: number;
+    remainingAmount: number;
     startDate: string;
     dueDate: string;
-    paidDate: string;
+    status: "Recebido" | "Atrasado" | "Ativo";
+    paidDate: string | null;
+    /** Alias de compatibilidade */
+    dateReceived: string | null;
 }
 
-interface DashboardViewData {
-    alugueis_pagos_mes: number;
-    juros_recebidos_mes: number;
-    gastos_mes: number;
-    lucro_liquido_mes: number;
+export interface CapitalSpreadsheetRow {
+    id: string;
+    bankName: string;
+    productName: string;
+    depositDate: string;
+    cdiPct: number;
+    principal: number;
+    grossBalance: number;
+    iofAmount: number;
+    irAmount: number;
+    netBalance: number;
+    netYield: number;
+    dailyYieldNet: number;
 }
 
-export function useFinancialData() {
-    // Keep context for Spreadsheet Logic (History) and Lists
+export function useFinancialData(selectedYm?: string) {
     const {
-        imoveis, imoveisPagamentos, imoveisGastos,
-        emprestimos, loading: contextLoading,
-        lastSync
+        imoveis,
+        imoveisPagamentos,
+        imoveisGastos,
+        emprestimos,
+        emprestimosMeses,
+        nisCalendar,
+        capitalSummary,
+        loading,
     } = useApp();
 
-    const [dashboardView, setDashboardView] = useState<DashboardViewData>({
-        alugueis_pagos_mes: 0,
-        juros_recebidos_mes: 0,
-        gastos_mes: 0,
-        lucro_liquido_mes: 0
-    });
-    const [viewLoading, setViewLoading] = useState(true);
+    const now = getNowBRT();
+    const targetYm = selectedYm || now.yearMonth;
+    const todayStr = now.dateStr;
 
-    // FETCH DASHBOARD VIEW
-    useEffect(() => {
-        const fetchDashboardView = async () => {
-            setViewLoading(true);
-            try {
-                const { data, error } = await supabase
-                    .from('dashboard_lucro_mensal')
-                    .select('*')
-                    .maybeSingle();
+    const dashboard = useMemo(() => {
+        const activeProps = imoveis.filter((i) => i.ativo);
 
-                if (error) {
-                    console.error("Error fetching dashboard view:", error);
-                } else if (data) {
-                    setDashboardView({
-                        alugueis_pagos_mes: data.alugueis_pagos_mes || 0,
-                        juros_recebidos_mes: data.juros_recebidos_mes || 0,
-                        gastos_mes: data.gastos_mes || 0,
-                        lucro_liquido_mes: data.lucro_liquido_mes || 0
-                    });
-                }
-            } catch (err) {
-                console.error("Dashboard fetch exception:", err);
-            } finally {
-                setViewLoading(false);
-            }
+        // 1. Imóveis na competência targetYm
+        const monthPayments = imoveisPagamentos.filter(
+            (p) => p.mes_referencia.slice(0, 7) === targetYm
+        );
+        const rentalRevenue = roundMoney(
+            monthPayments
+                .filter((p) => p.status === "pago")
+                .reduce((acc, p) => {
+                    const im = imoveis.find((i) => i.id === p.imovel_id);
+                    const val = Number(p.valor) > 0 ? Number(p.valor) : Number(im?.valor_aluguel || 0);
+                    return acc + val;
+                }, 0)
+        );
+
+        const rentalExpected = roundMoney(
+            activeProps.reduce((acc, im) => acc + (Number(im.valor_aluguel) || 0), 0)
+        );
+
+        const rentalExpenses = roundMoney(
+            imoveisGastos
+                .filter((g) => g.mes_ref.slice(0, 7) === targetYm)
+                .reduce((acc, g) => acc + (Number(g.valor) || 0), 0)
+        );
+
+        const rentalNetProfit = roundMoney(rentalRevenue - rentalExpenses);
+
+        let overdueRentalsCount = 0;
+        let pendingRentalsCount = 0;
+        for (const p of imoveisPagamentos) {
+            const im = imoveis.find((i) => i.id === p.imovel_id);
+            if (!im || !im.ativo) continue;
+            const { status } = getRentPaymentStatus(p, im.dia_pagamento, p.mes_referencia, todayStr);
+            if (status === "atrasado") overdueRentalsCount += 1;
+            else if (status === "pendente" && p.mes_referencia.slice(0, 7) === targetYm) pendingRentalsCount += 1;
+        }
+
+        // 2. Empréstimos — Juros recebidos em targetYm (parcelas mensais pagas + comuns quitados sem dupla contagem!)
+        const monthlyInstallmentsReceived = roundMoney(
+            emprestimosMeses
+                .filter((m) => {
+                    if (!m.pago) return false;
+                    if (m.pago_em) {
+                        const dt = new Date(m.pago_em);
+                        const ym = new Intl.DateTimeFormat("en-CA", {
+                            timeZone: "America/Sao_Paulo",
+                            year: "numeric",
+                            month: "2-digit",
+                        }).format(dt);
+                        return ym === targetYm;
+                    }
+                    return m.mes_referencia.slice(0, 7) === targetYm;
+                })
+                .reduce((acc, m) => acc + (Number(m.valor_juros) || 0), 0)
+        );
+
+        const singleLoansInterestReceived = roundMoney(
+            emprestimos
+                .filter((e) => {
+                    if (e.status !== "pago" || e.cobranca_mensal || e.tipo === "cartao") return false;
+                    if (!e.data_pagamento) return false;
+                    const dt = new Date(e.data_pagamento);
+                    const ym = new Intl.DateTimeFormat("en-CA", {
+                        timeZone: "America/Sao_Paulo",
+                        year: "numeric",
+                        month: "2-digit",
+                    }).format(dt);
+                    return ym === targetYm;
+                })
+                .reduce((acc, e) => acc + (Number(e.juros_total_contratado) || 0), 0)
+        );
+
+        const totalLoanInterestReceived = roundMoney(
+            monthlyInstallmentsReceived + singleLoansInterestReceived
+        );
+
+        const activeLoans = emprestimos.filter((e) => e.status === "ativo");
+        const activeLoansPrincipal = roundMoney(
+            activeLoans.reduce((acc, e) => acc + (Number(e.valor_emprestado) || 0), 0)
+        );
+        const activeLoansExpectedProfit = roundMoney(
+            activeLoans.reduce((acc, e) => {
+                const s = getLoanStatusSummary(e, emprestimosMeses, nisCalendar, todayStr);
+                return acc + s.profitAmount;
+            }, 0)
+        );
+        const overdueLoansCount = activeLoans.filter(
+            (e) => getLoanStatusSummary(e, emprestimosMeses, nisCalendar, todayStr).isOverdue
+        ).length;
+
+        // 3. Capital & Investimentos
+        const capitalNetBalance = capitalSummary?.total_net_balance ?? 0;
+        const capitalDailyYieldNet = capitalSummary?.total_daily_yield_net ?? 0;
+        const capitalAccumulatedYieldNet = capitalSummary?.total_accumulated_yield_net ?? 0;
+
+        // 4. Consolidados
+        const operationalNetProfit = roundMoney(rentalNetProfit + totalLoanInterestReceived);
+        const totalPatrimony = roundMoney(capitalNetBalance + activeLoansPrincipal);
+
+        return {
+            targetYm,
+            rentalRevenue,
+            rentalExpected,
+            rentalExpenses,
+            rentalNetProfit,
+            overdueRentalsCount,
+            pendingRentalsCount,
+            activePropertiesCount: activeProps.length,
+
+            totalLoanInterestReceived,
+            activeLoansCount: activeLoans.length,
+            activeLoansPrincipal,
+            activeLoansExpectedProfit,
+            overdueLoansCount,
+
+            capitalNetBalance,
+            capitalDailyYieldNet,
+            capitalAccumulatedYieldNet,
+
+            operationalNetProfit,
+            totalPatrimony,
         };
+    }, [imoveis, imoveisPagamentos, imoveisGastos, emprestimos, emprestimosMeses, nisCalendar, capitalSummary, targetYm, todayStr]);
 
-        fetchDashboardView();
-    }, [lastSync]);
+    const spreadsheet = useMemo(() => {
+        // Aluguéis: gera linhas APENAS para registros reais (pagamentos ou gastos existentes) — sem produto cartesiano fantasma!
+        const pairKeys = new Set<string>();
+        for (const p of imoveisPagamentos) {
+            pairKeys.add(`${p.imovel_id}|${p.mes_referencia.slice(0, 7)}`);
+        }
+        for (const g of imoveisGastos) {
+            pairKeys.add(`${g.imovel_id}|${g.mes_ref.slice(0, 7)}`);
+        }
 
-    // --- SPREADSHEET DATA GENERATION ---
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
-    const currentMesRef = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`;
+        const rentals: RentalSpreadsheetRow[] = [];
+        for (const key of pairKeys) {
+            const [imovelId, ym] = key.split("|");
+            const im = imoveis.find((i) => i.id === imovelId);
+            if (!im) continue;
 
-    const rentalSpreadsheetData: RentalSpreadsheetRow[] = [];
-    const monthKeys = new Set<string>();
-
-    imoveisPagamentos.forEach(p => {
-        if (p.mes_referencia && p.mes_referencia.length >= 7) monthKeys.add(p.mes_referencia.slice(0, 7)); // YYYY-MM
-    });
-    imoveisGastos.forEach(g => {
-        if (g.mes_ref && g.mes_ref.length >= 7) monthKeys.add(g.mes_ref.slice(0, 7));
-    });
-    if (monthKeys.size === 0) monthKeys.add(currentMesRef.slice(0, 7));
-
-    const sortedMonths = Array.from(monthKeys).sort().reverse();
-
-    sortedMonths.forEach(ym => {
-        const mesRefStrict = `${ym}-01`;
-        imoveis.forEach(imovel => {
-            const payment = imoveisPagamentos.find(p =>
-                p.imovel_id === imovel.id &&
-                (p.mes_referencia === mesRefStrict || p.mes_referencia?.slice(0, 7) === ym)
+            const payment = imoveisPagamentos.find(
+                (p) => p.imovel_id === imovelId && p.mes_referencia.slice(0, 7) === ym
             );
-            const monthExpenses = imoveisGastos.filter(e =>
-                e.imovel_id === imovel.id &&
-                e.mes_ref === mesRefStrict
+            const expenses = roundMoney(
+                imoveisGastos
+                    .filter((g) => g.imovel_id === imovelId && g.mes_ref.slice(0, 7) === ym)
+                    .reduce((acc, g) => acc + (Number(g.valor) || 0), 0)
             );
 
-            const totalExpense = monthExpenses.reduce((sum, e) => sum + e.valor, 0);
-            const isPaid = payment?.status === 'pago';
-            const valPago = isPaid ? (payment.valor || 0) : 0;
+            const check = getRentPaymentStatus(payment, im.dia_pagamento, ym, todayStr);
+            const isPaid = check.status === "pago";
+            const rentValue = isPaid
+                ? roundMoney(Number(payment?.valor || im.valor_aluguel))
+                : roundMoney(Number(im.valor_aluguel));
+            const netProfit = roundMoney((isPaid ? rentValue : 0) - expenses);
 
-            rentalSpreadsheetData.push({
-                property: imovel.nome,
-                address: imovel.endereco || "Não informado",
-                phone: imovel.telefone || "Não informado",
-                month: ym,
-                rentValue: imovel.valor_aluguel,
-                status: isPaid ? 'Pago' : 'Pendente',
-                paymentDate: payment?.pago_em ? new Date(payment.pago_em).toLocaleDateString('pt-BR') : '-',
-                revenue: valPago,
-                expenses: totalExpense,
-                netProfit: valPago - totalExpense
+            rentals.push({
+                id: `${imovelId}-${ym}`,
+                propertyId: imovelId,
+                propertyName: im.nome,
+                tenantName: im.cliente_nome || "—",
+                monthRef: ym,
+                monthLabel: formatMonthYearBR(ym),
+                dueDateStr: check.dueDateStr,
+                rentValue,
+                expenses,
+                netProfit,
+                status: isPaid ? "Pago" : check.status === "atrasado" ? "Atrasado" : "Pendente",
+                paidDate: payment?.pago_em ? formatDateBR(payment.pago_em) : null,
             });
-        });
-    });
+        }
 
-    const loanSpreadsheetData: LoanSpreadsheetRow[] = (emprestimos || []).map(e => ({
-        client: e.cliente_nome,
-        phone: e.telefone || "Não informado",
-        principal: e.valor_emprestado,
-        rate: `${e.juros_mensal}%`,
-        days: e.dias_contratados,
-        interest: e.juros_total_contratado,
-        total: e.valor_emprestado + e.juros_total_contratado,
-        status: e.status === 'pago' ? 'Recebido' : 'Ativo',
-        startDate: e.data_inicio ? new Date(e.data_inicio).toLocaleDateString('pt-BR') : '-',
-        dueDate: e.data_fim ? new Date(e.data_fim).toLocaleDateString('pt-BR') : '-',
-        paidDate: e.data_pagamento ? new Date(e.data_pagamento).toLocaleDateString('pt-BR') : '-'
-    }));
+        rentals.sort((a, b) => b.monthRef.localeCompare(a.monthRef) || a.propertyName.localeCompare(b.propertyName));
+
+        // Empréstimos: usa motor unificado com status Atrasado real e datas sem shift UTC
+        const loans: LoanSpreadsheetRow[] = emprestimos.map((e) => {
+            const summary = getLoanStatusSummary(e, emprestimosMeses, nisCalendar, todayStr);
+            const paidFormatted = e.data_pagamento ? formatDateBR(e.data_pagamento) : null;
+            return {
+                id: e.id,
+                clientName: e.cliente_nome,
+                modality: e.tipo === "cartao" ? "Cartão NIS" : e.cobranca_mensal ? "Juros Mensais" : "Comum",
+                principal: roundMoney(Number(e.valor_emprestado)),
+                rate: roundMoney(Number(e.juros_mensal)),
+                days: Number(e.dias_contratados) || 0,
+                interest: summary.profitAmount,
+                total: summary.totalContractAmount,
+                paidAmount: summary.paidAmount,
+                remainingAmount: summary.remainingAmount,
+                startDate: formatDateBR(e.data_inicio),
+                dueDate: formatDateBR(e.data_fim),
+                status: summary.isPaid ? "Recebido" : summary.isOverdue ? "Atrasado" : "Ativo",
+                paidDate: paidFormatted,
+                dateReceived: paidFormatted,
+            };
+        });
+
+        // Capital: lotes ativos
+        const capital: CapitalSpreadsheetRow[] = (capitalSummary?.lots || []).map((l) => ({
+            id: l.lot_id,
+            bankName: l.bank_name,
+            productName: l.product_name,
+            depositDate: formatDateBR(l.deposit_date),
+            cdiPct: l.cdi_multiplier_pct,
+            principal: l.effective_principal,
+            grossBalance: l.gross_balance,
+            iofAmount: l.iof_amount,
+            irAmount: l.ir_amount,
+            netBalance: l.net_balance,
+            netYield: l.total_net_yield,
+            dailyYieldNet: l.daily_yield_net,
+        }));
+
+        const availableMonths = Array.from(
+            new Set([
+                now.yearMonth,
+                ...rentals.map((r) => r.monthRef),
+            ])
+        ).sort((a, b) => b.localeCompare(a));
+
+        return {
+            rentals,
+            loans,
+            capital,
+            availableMonths,
+        };
+    }, [imoveis, imoveisPagamentos, imoveisGastos, emprestimos, emprestimosMeses, nisCalendar, capitalSummary, todayStr, now.yearMonth]);
 
     return {
-        loading: contextLoading || viewLoading,
-        dashboard: {
-            rentalRevenue: dashboardView.alugueis_pagos_mes,
-            rentalExpenses: dashboardView.gastos_mes,
-            rentalNetProfit: dashboardView.alugueis_pagos_mes - dashboardView.gastos_mes,
-
-            totalLoanInterestReceived: dashboardView.juros_recebidos_mes,
-
-            // Simplified return without Audit/RPC overrides
-            validImovelIds: new Set((imoveis || []).map(i => i?.id)),
-            validEmprestimoIds: new Set((emprestimos || []).map(e => e?.id))
-        },
-        spreadsheet: {
-            rentals: rentalSpreadsheetData,
-            loans: loanSpreadsheetData
-        }
+        loading,
+        dashboard,
+        spreadsheet,
     };
 }

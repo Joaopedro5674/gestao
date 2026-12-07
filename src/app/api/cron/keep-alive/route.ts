@@ -1,125 +1,144 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireCronOrUserAuth } from '@/lib/apiAuth';
+import { evaluateCapitalPortfolio, resolveCurrentCdi } from '@/services/capitalService';
 import { IndexerEngine } from '@/engine/indexerEngine';
-import { RuleEngine } from '@/engine/ruleEngine';
+import { getNowBRT } from '@/utils/dateBrt';
 
-// CRON JOB / HEARTBEAT
-// Ping this endpoint via Vercel Cron to prevent Supabase pausing, auto-sync CDI, and record daily snapshots
 export async function GET(request: Request) {
+    const auth = await requireCronOrUserAuth(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
+    const { searchParams } = new URL(request.url);
+    const triggerType = searchParams.get('type') || 'anti_hibernation';
+    const now = getNowBRT();
+    const todayStr = now.dateStr;
+    const currentYm = now.yearMonth;
+
+    let cdiRateUsed = 14.15;
+    let snapshotsUpserted = 0;
+    let rentalsGenerated = 0;
+
     try {
-        const { searchParams } = new URL(request.url);
-        const type = searchParams.get('type') || 'anti_hibernation';
-        const isFallback = type === 'fallback';
+        // 1. Heartbeat no banco
+        const { error: pingErr } = await supabaseAdmin.from('imoveis').select('id').limit(1);
+        if (pingErr) throw pingErr;
 
-        // 1. Anti-Hibernation Query
-        const { error: heartbeatError } = await supabaseAdmin
-            .from('imoveis')
-            .select('id')
-            .limit(1);
+        // 2. Sincronizar CDI oficial do BCB na tabela daily_rates (colunas canônicas)
+        const cdiInfo = await resolveCurrentCdi();
+        cdiRateUsed = cdiInfo.rate;
 
-        if (heartbeatError) throw heartbeatError;
-
-        // 2. Auto Sync CDI from Banco Central
-        let cdiSyncedRate = 14.15;
-        try {
-            const bcbData = await IndexerEngine.fetchOfficialBcbRate(12);
-            if (bcbData) {
-                cdiSyncedRate = bcbData.annualRate;
-                await supabaseAdmin
-                    .from('daily_rates')
-                    .upsert({
+        if (cdiInfo.source === 'BCB_SGS_12') {
+            const dailyFactor = IndexerEngine.calculateDailyFactor(cdiInfo.rate, 100, 'BUSINESS_252');
+            await supabaseAdmin
+                .from('daily_rates')
+                .upsert(
+                    {
+                        reference_date: cdiInfo.date,
                         indexer_code: 'CDI',
-                        rate_date: bcbData.date,
-                        annualized_rate: bcbData.annualRate,
-                        daily_rate: Math.pow(1 + (bcbData.annualRate / 100), 1/252) - 1,
-                        source_name: 'Banco Central do Brasil (SGS 12)'
-                    }, { onConflict: 'indexer_code,rate_date' });
-            }
-        } catch (cdiErr) {
-            console.warn("Cron CDI Auto-Sync Warning:", cdiErr);
+                        annual_rate: cdiInfo.rate,
+                        daily_factor: Number(dailyFactor.toFixed(12)),
+                    },
+                    { onConflict: 'reference_date,indexer_code' }
+                );
         }
 
-        // 3. Record Daily Lot Snapshots into daily_snapshots
-        try {
-            const getTodayBRT = () => {
-                const d = new Date();
-                const utcTime = d.getTime() + (d.getTimezoneOffset() * 60000);
-                const brtDate = new Date(utcTime - (3 * 3600000));
-                return brtDate.toISOString().split('T')[0];
-            };
-            const todayStr = getTodayBRT();
+        // 3. Garantir mensalidades do mês atual em imoveis_pagamentos (server-side, idempotente)
+        const { data: activeProperties } = await supabaseAdmin
+            .from('imoveis')
+            .select('id, user_id')
+            .eq('ativo', true);
 
-            const { data: rawLots } = await supabaseAdmin.from('investment_lots').select('*').neq('status', 'CLOSED');
-            const { data: ruleVersions } = await supabaseAdmin.from('product_rule_versions').select('*, tax_rules_config(*)');
-            const { data: holidays } = await supabaseAdmin.from('holidays').select('holiday_date');
-            const holidayDates = (holidays || []).map(h => h.holiday_date);
+        if (activeProperties && activeProperties.length > 0) {
+            const { data: existingPayments } = await supabaseAdmin
+                .from('imoveis_pagamentos')
+                .select('imovel_id')
+                .eq('mes_referencia', currentYm);
 
-            const ruleEngine = new RuleEngine(holidayDates);
+            const existingSet = new Set((existingPayments || []).map((p) => p.imovel_id));
+            const toInsert = activeProperties
+                .filter((p) => p.user_id && !existingSet.has(p.id))
+                .map((p) => ({
+                    imovel_id: p.id,
+                    user_id: p.user_id,
+                    mes_referencia: currentYm,
+                    status: 'pendente',
+                    valor: 0,
+                }));
 
-            if (rawLots && rawLots.length > 0) {
-                for (const lot of rawLots) {
-                    const version = (ruleVersions || []).find(v => v.id === lot.product_rule_version_id);
-                    lot.rule_version = version;
-                    const state = ruleEngine.evaluateLot(lot, todayStr, cdiSyncedRate);
-
-                    await supabaseAdmin
-                        .from('daily_snapshots')
-                        .insert({
-                            lot_id: lot.id,
-                            snapshot_date: todayStr,
-                            gross_balance: state.grossBalance,
-                            net_balance: state.netBalance,
-                            gross_yield_day: state.dailyYieldGross,
-                            net_yield_day: state.dailyYieldNet,
-                            iof_accumulated: state.iofAmount,
-                            ir_accumulated: state.irAmount,
-                            calendar_days: state.calendarDays,
-                            business_days: state.businessDays,
-                            cdi_used: cdiSyncedRate
-                        });
-                }
+            if (toInsert.length > 0) {
+                const { error: rentInsErr } = await supabaseAdmin
+                    .from('imoveis_pagamentos')
+                    .insert(toInsert);
+                if (!rentInsErr) rentalsGenerated = toInsert.length;
             }
-        } catch (snapErr) {
-            console.warn("Cron Snapshot Warning:", snapErr);
         }
 
-        // 4. Log Success
-        const message = isFallback 
-            ? `Fallback executado (CDI: ${cdiSyncedRate}% a.a.)` 
-            : `Cron principal executado (CDI: ${cdiSyncedRate}% a.a.)`;
-
-        const { error: logError } = await supabaseAdmin
-            .from('cron_logs')
-            .insert({
-                executed_at: new Date().toISOString(),
-                status: 'success',
-                type: type,
-                message: message
-            });
-
-        if (logError) console.error("Cron Log Error:", logError);
-
-        return NextResponse.json({
-            status: 'ok',
-            timestamp: new Date().toISOString(),
-            message: message,
-            type: type
+        // 4. Gravar snapshots diários de Capital em batch upsert
+        const ctx = await evaluateCapitalPortfolio({
+            userId: auth.userId || null,
+            targetDate: todayStr,
         });
 
-    } catch (e) {
-        await supabaseAdmin
-            .from('cron_logs')
-            .insert({
+        if (ctx.summary.lots.length > 0) {
+            const snapshotRows = ctx.summary.lots.map((lot) => ({
+                lot_id: lot.lot_id,
+                snapshot_date: todayStr,
+                gross_balance: lot.gross_balance,
+                net_balance: lot.net_balance,
+                gross_yield_day: lot.daily_yield_gross,
+                net_yield_day: lot.daily_yield_net,
+                iof_accumulated: lot.iof_amount,
+                ir_accumulated: lot.ir_amount,
+                calendar_days: lot.calendar_days,
+                business_days: lot.business_days,
+                cdi_used: cdiRateUsed,
+            }));
+
+            const { error: snapErr } = await supabaseAdmin
+                .from('daily_snapshots')
+                .upsert(snapshotRows, { onConflict: 'lot_id,snapshot_date' });
+
+            if (!snapErr) snapshotsUpserted = snapshotRows.length;
+        }
+
+        // 5. Registrar cron_log (com fallback compatível caso schema antigo não tenha type/message)
+        const logPayload = {
+            executed_at: new Date().toISOString(),
+            status: 'ok',
+            source: triggerType,
+            type: triggerType,
+            message: `CDI ${cdiRateUsed}% | ${snapshotsUpserted} snapshots | ${rentalsGenerated} mensalidades`,
+        };
+
+        const { error: logErr } = await supabaseAdmin.from('cron_logs').insert(logPayload);
+        if (logErr) {
+            await supabaseAdmin.from('cron_logs').insert({
+                executed_at: new Date().toISOString(),
+                status: 'ok',
+                source: triggerType,
+            });
+        }
+
+        return NextResponse.json({
+            ok: true,
+            date: todayStr,
+            cdi: cdiRateUsed,
+            snapshots_upserted: snapshotsUpserted,
+            rentals_generated: rentalsGenerated,
+            trigger: triggerType,
+        });
+    } catch (err) {
+        console.error('Error in /api/cron/keep-alive:', err);
+        try {
+            await supabaseAdmin.from('cron_logs').insert({
                 executed_at: new Date().toISOString(),
                 status: 'error',
-                type: 'anti_hibernation',
-                message: (e as Error).message
-            })
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars
-            .then(({ error: err }: { error: any }) => {
-                if (err) console.error("Failed to log error:", err);
+                source: triggerType,
             });
-
-        return NextResponse.json({ status: 'error', message: (e as Error).message }, { status: 500 });
+        } catch {
+            // ignore secondary log error
+        }
+        return NextResponse.json({ ok: false, error: 'Falha na rotina de manutenção.' }, { status: 500 });
     }
 }

@@ -1,88 +1,129 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireAuthenticatedUser } from '@/lib/apiAuth';
 
-export async function GET() {
+export async function GET(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
-        const { data: banks, error } = await supabaseAdmin.from('banks').select('*').order('name');
+        const { data, error } = await supabaseAdmin
+            .from('banks')
+            .select('*')
+            .eq('active', true)
+            .order('name', { ascending: true });
+
         if (error) throw error;
-        return NextResponse.json({ success: true, banks });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ banks: data || [] });
+    } catch (err) {
+        console.error('Error in GET /api/capital/banks:', err);
+        return NextResponse.json({ error: 'Falha ao listar instituições.' }, { status: 500 });
     }
 }
 
 export async function POST(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const body = await request.json();
-        const { code, name, brand_color } = body;
+        const name = String(body.name || '').trim();
+        const brandColor = String(body.brand_color || '#6366F1').trim();
 
-        if (!name) {
-            return NextResponse.json({ error: 'Nome do banco é obrigatório' }, { status: 400 });
+        if (!name || name.length < 2) {
+            return NextResponse.json({ error: 'Nome da instituição é obrigatório.' }, { status: 400 });
         }
 
-        const generatedCode = (code || `BANK_${name.replace(/\s+/g, '_')}_${Date.now()}`).trim().toUpperCase();
+        const code = String(body.code || name)
+            .toUpperCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^A-Z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')
+            .slice(0, 24) || `BANK_${Date.now()}`;
 
-        const { data: bank, error } = await supabaseAdmin
+        const { data, error } = await supabaseAdmin
             .from('banks')
             .insert({
-                code: generatedCode,
-                name: name.trim(),
-                brand_color: brand_color || '#820ad1',
-                active: true
+                name,
+                code,
+                brand_color: /^#[0-9A-Fa-f]{6}$/.test(brandColor) ? brandColor : '#6366F1',
+                active: true,
             })
             .select()
             .single();
 
         if (error) throw error;
-        return NextResponse.json({ success: true, bank });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ bank: data }, { status: 201 });
+    } catch (err) {
+        console.error('Error in POST /api/capital/banks:', err);
+        return NextResponse.json({ error: 'Falha ao cadastrar instituição.' }, { status: 500 });
     }
 }
 
 export async function PUT(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const body = await request.json();
-        const { id, name, brand_color } = body;
+        const id = String(body.id || '').trim();
+        const name = String(body.name || '').trim();
+        const brandColor = String(body.brand_color || '#6366F1').trim();
 
         if (!id || !name) {
-            return NextResponse.json({ error: 'ID e Nome do banco são obrigatórios' }, { status: 400 });
+            return NextResponse.json({ error: 'ID e nome são obrigatórios.' }, { status: 400 });
         }
 
-        const { data: bank, error } = await supabaseAdmin
+        const { data, error } = await supabaseAdmin
             .from('banks')
             .update({
-                name: name.trim(),
-                brand_color: brand_color || '#820ad1'
+                name,
+                brand_color: /^#[0-9A-Fa-f]{6}$/.test(brandColor) ? brandColor : '#6366F1',
             })
             .eq('id', id)
             .select()
             .single();
 
         if (error) throw error;
-        return NextResponse.json({ success: true, bank });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ bank: data });
+    } catch (err) {
+        console.error('Error in PUT /api/capital/banks:', err);
+        return NextResponse.json({ error: 'Falha ao atualizar instituição.' }, { status: 500 });
     }
 }
 
 export async function DELETE(request: Request) {
+    const auth = await requireAuthenticatedUser(request);
+    if (auth.errorResponse) return auth.errorResponse;
+
     try {
         const { searchParams } = new URL(request.url);
         const id = searchParams.get('id');
-
         if (!id) {
-            return NextResponse.json({ error: 'ID do banco é obrigatório' }, { status: 400 });
+            return NextResponse.json({ error: 'ID da instituição ausente.' }, { status: 400 });
         }
 
-        const { error } = await supabaseAdmin
-            .from('banks')
-            .delete()
-            .eq('id', id);
+        // Verifica se há produtos/lotes vinculados; se houver, arquiva com soft-delete (active = false)
+        const { data: products } = await supabaseAdmin
+            .from('products')
+            .select('id')
+            .eq('bank_id', id);
 
+        if (products && products.length > 0) {
+            const { error: softErr } = await supabaseAdmin
+                .from('banks')
+                .update({ active: false })
+                .eq('id', id);
+            if (softErr) throw softErr;
+            return NextResponse.json({ success: true, archived: true });
+        }
+
+        const { error } = await supabaseAdmin.from('banks').delete().eq('id', id);
         if (error) throw error;
-        return NextResponse.json({ success: true });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+        return NextResponse.json({ success: true, archived: false });
+    } catch (err) {
+        console.error('Error in DELETE /api/capital/banks:', err);
+        return NextResponse.json({ error: 'Não foi possível excluir a instituição.' }, { status: 500 });
     }
 }

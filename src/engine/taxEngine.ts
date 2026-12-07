@@ -1,63 +1,110 @@
 import { TaxRulesConfig } from "./types";
 
+const DEFAULT_IOF_TABLE: Record<number, number> = {
+    1: 96, 2: 93, 3: 90, 4: 86, 5: 83,
+    6: 80, 7: 76, 8: 73, 9: 70, 10: 66,
+    11: 63, 12: 60, 13: 56, 14: 53, 15: 50,
+    16: 46, 17: 43, 18: 40, 19: 36, 20: 33,
+    21: 30, 22: 26, 23: 23, 24: 20, 25: 16,
+    26: 13, 27: 10, 28: 6, 29: 3, 30: 0,
+};
+
 /**
- * Tax Engine for computing IOF and IR regressive taxes with parametric rules.
+ * Motor Tributário de Renda Fixa Brasil (IOF regressivo 1..30 dias + IR regressivo 180/360/720+ dias).
  */
 export class TaxEngine {
-    // Official IOF Regressive Table (Decreto 6.306/2007)
-    public static readonly DEFAULT_IOF_TABLE: Record<number, number> = {
-        1: 0.96, 2: 0.93, 3: 0.90, 4: 0.86, 5: 0.83, 6: 0.80, 7: 0.76, 8: 0.73, 9: 0.70,
-        10: 0.66, 11: 0.63, 12: 0.60, 13: 0.56, 14: 0.53, 15: 0.50, 16: 0.46, 17: 0.43,
-        18: 0.40, 19: 0.36, 20: 0.33, 21: 0.30, 22: 0.26, 23: 0.23, 24: 0.20, 25: 0.16,
-        26: 0.13, 27: 0.10, 28: 0.06, 29: 0.03, 30: 0.00
-    };
+    public static resolveTaxRegime(taxConfig?: TaxRulesConfig): 'STANDARD' | 'NO_IOF' | 'EXEMPT' {
+        if (!taxConfig) return 'STANDARD';
+        if (taxConfig.is_exempt || (taxConfig.is_iof_exempt && taxConfig.is_ir_exempt)) {
+            return 'EXEMPT';
+        }
+        if (taxConfig.is_iof_exempt) {
+            return 'NO_IOF';
+        }
+        const code = (taxConfig.code || '').toUpperCase();
+        if (code.includes('ISENTO') || code.includes('LCI') || code.includes('LCA') || code.includes('EXEMPT')) {
+            return 'EXEMPT';
+        }
+        const hasNoIofTable =
+            taxConfig.iof_table_json &&
+            Object.keys(taxConfig.iof_table_json).length === 0 &&
+            (code.includes('NO_IOF') || code.includes('SEM_IOF'));
+        if (hasNoIofTable || code.includes('NO_IOF') || code.includes('SEM_IOF')) {
+            return 'NO_IOF';
+        }
+        return 'STANDARD';
+    }
 
-    /**
-     * Calculates applicable IOF percentage (0.00 to 0.96) for a given calendar age in days.
-     */
     public static getIofRate(calendarDays: number, taxConfig?: TaxRulesConfig): number {
-        if (taxConfig?.is_exempt || taxConfig?.is_iof_exempt) return 0;
-        if (taxConfig?.iof_table_json && Object.keys(taxConfig.iof_table_json).length === 0) return 0;
-        if (calendarDays >= 30) return 0;
-        if (calendarDays <= 0) return 0.96;
+        const regime = this.resolveTaxRegime(taxConfig);
+        if (regime === 'EXEMPT' || regime === 'NO_IOF') return 0;
+        if (calendarDays <= 0 || calendarDays >= 30) return 0;
 
-        const table = taxConfig?.iof_table_json || TaxEngine.DEFAULT_IOF_TABLE;
-        return table[calendarDays] !== undefined ? table[calendarDays] : 0;
+        if (taxConfig?.iof_table_json && Object.keys(taxConfig.iof_table_json).length > 0) {
+            const custom = taxConfig.iof_table_json[calendarDays] ?? taxConfig.iof_table_json[String(calendarDays) as unknown as number];
+            if (custom !== undefined) return Number(custom);
+        }
+        return DEFAULT_IOF_TABLE[calendarDays] ?? 0;
     }
 
-    /**
-     * Calculates applicable IR (Imposto de Renda) percentage for a given calendar age in days.
-     */
     public static getIrRate(calendarDays: number, taxConfig?: TaxRulesConfig): number {
-        if (taxConfig?.is_exempt || taxConfig?.is_ir_exempt) return 0;
-        if (calendarDays <= 180) return 0.225;
-        if (calendarDays <= 360) return 0.200;
-        if (calendarDays <= 720) return 0.175;
-        return 0.150;
+        const regime = this.resolveTaxRegime(taxConfig);
+        if (regime === 'EXEMPT' || taxConfig?.is_ir_exempt) return 0;
+
+        if (taxConfig?.ir_table_json && Object.keys(taxConfig.ir_table_json).length > 0) {
+            const entries = Object.entries(taxConfig.ir_table_json)
+                .map(([k, v]) => [Number(k), Number(v)] as [number, number])
+                .filter(([k, v]) => Number.isFinite(k) && Number.isFinite(v))
+                .sort((a, b) => a[0] - b[0]);
+
+            for (const [maxDays, rate] of entries) {
+                if (calendarDays <= maxDays) return rate;
+            }
+            if (entries.length > 0) return entries[entries.length - 1][1];
+        }
+
+        if (calendarDays <= 180) return 22.5;
+        if (calendarDays <= 360) return 20.0;
+        if (calendarDays <= 720) return 17.5;
+        return 15.0;
     }
 
-    /**
-     * Computes exact IOF and IR amounts over gross yield.
-     */
-    public static computeTaxes(
+    public static calculateTaxes(
         grossYield: number,
         calendarDays: number,
         taxConfig?: TaxRulesConfig
-    ): { iofAmount: number; iofRate: number; irAmount: number; irRate: number; netYield: number } {
+    ): {
+        iofRatePercent: number;
+        iofAmount: number;
+        irRatePercent: number;
+        irAmount: number;
+        netYield: number;
+    } {
         if (grossYield <= 0) {
-            return { iofAmount: 0, iofRate: 0, irAmount: 0, irRate: 0, netYield: 0 };
+            return {
+                iofRatePercent: 0,
+                iofAmount: 0,
+                irRatePercent: 0,
+                irAmount: 0,
+                netYield: grossYield,
+            };
         }
 
-        const iofRate = TaxEngine.getIofRate(calendarDays, taxConfig);
-        const iofAmount = grossYield * iofRate;
+        const iofRatePercent = this.getIofRate(calendarDays, taxConfig);
+        const iofAmount = grossYield * (iofRatePercent / 100);
 
-        // IR applies on (Gross Yield - IOF)
-        const baseForIr = Math.max(0, grossYield - iofAmount);
-        const irRate = TaxEngine.getIrRate(calendarDays, taxConfig);
-        const irAmount = baseForIr * irRate;
+        const yieldAfterIof = Math.max(0, grossYield - iofAmount);
+        const irRatePercent = this.getIrRate(calendarDays, taxConfig);
+        const irAmount = yieldAfterIof * (irRatePercent / 100);
 
         const netYield = Math.max(0, grossYield - iofAmount - irAmount);
 
-        return { iofAmount, iofRate, irAmount, irRate, netYield };
+        return {
+            iofRatePercent,
+            iofAmount,
+            irRatePercent,
+            irAmount,
+            netYield,
+        };
     }
 }

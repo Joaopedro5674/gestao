@@ -1,73 +1,113 @@
+import { DayCountConvention } from "./types";
+
 /**
- * Indexer Engine for computing official daily compounding factors (CDI/Selic).
- * Formula: DailyFactor = (1 + (AnnualRate * Percentage / 100))^(1 / 252)
+ * Motor de Indexação CDI / Renda Fixa no padrão oficial B3 / CETIP / ANBIMA.
+ *
+ * Padrão oficial:
+ *   taxaDiariaCDI = (1 + CDI_anual/100)^(1/252) - 1
+ *   fatorDiarioProduto = 1 + taxaDiariaCDI * (percentualCDI / 100)
  */
 export class IndexerEngine {
-    /**
-     * Calculates single daily compounding factor from annual rate (e.g. 14.15%).
-     * @param annualRate Annual CDI percentage (e.g. 14.15)
-     * @param multiplier Product multiplier percentage (e.g. 100 for 100%, 105 for 105%)
-     */
-    public static calculateDailyFactor(annualRate: number, multiplier: number = 100): number {
-        if (annualRate <= 0) return 1.0;
-        const effectiveAnnualRate = (annualRate * (multiplier / 100)) / 100;
-        // 252 business days convention
-        return Math.pow(1 + effectiveAnnualRate, 1 / 252);
+    public static calculateBaseDailyRate(
+        annualRatePercent: number,
+        convention: DayCountConvention = 'BUSINESS_252'
+    ): number {
+        const baseDays = convention === 'CALENDAR_365' ? 365 : 252;
+        const rateDecimal = annualRatePercent / 100;
+        return Math.pow(1 + rateDecimal, 1 / baseDays) - 1;
+    }
+
+    public static calculateDailyFactor(
+        annualRatePercent: number,
+        multiplierPercent: number = 100,
+        convention: DayCountConvention = 'BUSINESS_252'
+    ): number {
+        const baseDailyRate = this.calculateBaseDailyRate(annualRatePercent, convention);
+        return 1 + baseDailyRate * (multiplierPercent / 100);
     }
 
     /**
-     * Compounds principal over N business days given an average annual rate.
+     * Composição acumulada usando taxa fixa (fallback quando não há série diária).
      */
-    public static compoundBalance(principal: number, annualRate: number, multiplier: number, businessDays: number): number {
-        if (businessDays <= 0 || principal <= 0) return principal;
-        const dailyFactor = IndexerEngine.calculateDailyFactor(annualRate, multiplier);
-        return principal * Math.pow(dailyFactor, businessDays);
+    public static compoundPrincipal(
+        principal: number,
+        annualRatePercent: number,
+        multiplierPercent: number,
+        periods: number,
+        convention: DayCountConvention = 'BUSINESS_252'
+    ): number {
+        if (periods <= 0 || principal <= 0) return Math.max(0, principal);
+        const dailyFactor = this.calculateDailyFactor(annualRatePercent, multiplierPercent, convention);
+        return principal * Math.pow(dailyFactor, periods);
     }
 
     /**
-     * Fetches real-time CDI / Selic rates from Banco Central do Brasil (BCB SGS API).
-     * Series 12: CDI Diário / Series 11: SELIC Diária / Series 432: Meta Selic
+     * Composição dia a dia utilizando série histórica de taxas CDI (Map<'YYYY-MM-DD', annualRate>).
+     * Para datas sem registro exato, utiliza a taxa histórica imediatamente anterior ou o fallback.
      */
-    public static async fetchOfficialBcbRate(seriesCode: number = 12): Promise<{ date: string; annualRate: number } | null> {
-        const seriesToTry = [seriesCode, 12, 11, 432];
+    public static compoundByDateSeries(
+        principal: number,
+        dates: string[],
+        multiplierPercent: number,
+        fallbackAnnualRate: number,
+        historicalRates?: Map<string, number>,
+        convention: DayCountConvention = 'BUSINESS_252'
+    ): number {
+        if (principal <= 0 || dates.length === 0) return Math.max(0, principal);
 
-        for (const series of seriesToTry) {
-            try {
-                const res = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${series}/dados/ultimos/1?formato=json`, {
-                    cache: 'no-store',
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                        'Accept': 'application/json'
-                    }
-                });
-
-                if (!res.ok) continue;
-
-                const data = await res.json();
-                if (Array.isArray(data) && data.length > 0) {
-                    const item = data[0]; // { data: "20/07/2026", valor: "0.052531" }
-                    const rawVal = parseFloat(item.valor);
-
-                    if (isNaN(rawVal) || rawVal <= 0) continue;
-
-                    // If value > 1, it's already an annual percentage (e.g. Series 432 = 14.25)
-                    // If value < 1, it's daily percentage (e.g. Series 12 = 0.052531)
-                    let annualRate = rawVal > 1 
-                        ? rawVal 
-                        : (Math.pow(1 + (rawVal / 100), 252) - 1) * 100;
-
-                    annualRate = Math.round(annualRate * 100) / 100; // e.g. 14.15%
-
-                    const [d, m, y] = item.data.split('/');
-                    const isoDate = `${y}-${m}-${d}`;
-
-                    return { date: isoDate, annualRate };
-                }
-            } catch (err) {
-                console.warn(`Audit: Tentativa de busca CDI na série ${series} falhou:`, err);
-            }
+        if (!historicalRates || historicalRates.size === 0) {
+            return this.compoundPrincipal(principal, fallbackAnnualRate, multiplierPercent, dates.length, convention);
         }
 
-        return null;
+        const sortedKeys = Array.from(historicalRates.keys()).sort();
+        let balance = principal;
+
+        for (const dateStr of dates) {
+            let annualRate = historicalRates.get(dateStr);
+            if (annualRate === undefined) {
+                // Busca a última taxa disponível <= dateStr
+                for (let i = sortedKeys.length - 1; i >= 0; i--) {
+                    if (sortedKeys[i] <= dateStr) {
+                        annualRate = historicalRates.get(sortedKeys[i]);
+                        break;
+                    }
+                }
+            }
+            const usedRate = annualRate ?? fallbackAnnualRate;
+            const factor = this.calculateDailyFactor(usedRate, multiplierPercent, convention);
+            balance *= factor;
+        }
+
+        return balance;
+    }
+
+    /**
+     * Busca a taxa CDI anualizada oficial (BCB SGS série 12 — taxa diária em % convertida para base 252).
+     */
+    public static async fetchLatestCdiFromBCB(): Promise<{ rate: number; date: string; source: string } | null> {
+        try {
+            const response = await fetch(
+                'https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados/ultimos/1?formato=json',
+                { next: { revalidate: 3600 } }
+            );
+            if (!response.ok) return null;
+            const data = await response.json();
+            if (!Array.isArray(data) || data.length === 0) return null;
+
+            const dailyPct = parseFloat(data[0].valor);
+            if (!Number.isFinite(dailyPct) || dailyPct <= 0) return null;
+
+            const annualized = (Math.pow(1 + dailyPct / 100, 252) - 1) * 100;
+            const [d, m, y] = String(data[0].data).split('/');
+            const isoDate = y && m && d ? `${y}-${m}-${d}` : new Date().toISOString().slice(0, 10);
+
+            return {
+                rate: Number(annualized.toFixed(2)),
+                date: isoDate,
+                source: 'BCB_SGS_12',
+            };
+        } catch {
+            return null;
+        }
     }
 }
