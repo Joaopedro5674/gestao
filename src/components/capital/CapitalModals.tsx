@@ -227,6 +227,7 @@ export function ResgateModal({
     const activeBanks = useMemo(() => banks.filter((b) => b.net_balance > 0), [banks]);
 
     const [bankId, setBankId] = useState("");
+    const [productFilterId, setProductFilterId] = useState<string>("ALL");
     const [lotFilterId, setLotFilterId] = useState<string>("ALL");
     const [strategy, setStrategy] = useState<"FIFO" | "MIN_TAX">("MIN_TAX");
     const [valorRaw, setValorRaw] = useState("");
@@ -239,9 +240,11 @@ export function ResgateModal({
         if (isOpen) {
             if (initialLot) {
                 setBankId(initialLot.bank_id);
+                setProductFilterId(initialLot.product_id);
                 setLotFilterId(initialLot.lot_id);
             } else {
                 setBankId(activeBanks[0]?.id || "");
+                setProductFilterId("ALL");
                 setLotFilterId("ALL");
             }
             setStrategy("MIN_TAX");
@@ -257,14 +260,45 @@ export function ResgateModal({
         [lots, bankId]
     );
 
+    const bankProducts = useMemo(() => {
+        const map = new Map<string, { id: string; name: string; net_balance: number; count: number }>();
+        for (const l of bankLots) {
+            const existing = map.get(l.product_id);
+            if (existing) {
+                existing.net_balance = Math.round((existing.net_balance + l.net_balance) * 100) / 100;
+                existing.count += 1;
+            } else {
+                map.set(l.product_id, {
+                    id: l.product_id,
+                    name: l.product_name,
+                    net_balance: l.net_balance,
+                    count: 1,
+                });
+            }
+        }
+        return Array.from(map.values()).sort((a, b) => b.net_balance - a.net_balance);
+    }, [bankLots]);
+
+    const scopedLots = useMemo(
+        () =>
+            productFilterId === "ALL"
+                ? bankLots
+                : bankLots.filter((l) => l.product_id === productFilterId),
+        [bankLots, productFilterId]
+    );
+
     const maxAvailable = useMemo(() => {
         if (lotFilterId !== "ALL") {
-            const target = bankLots.find((l) => l.lot_id === lotFilterId);
+            const target = scopedLots.find((l) => l.lot_id === lotFilterId);
             return target?.net_balance ?? 0;
+        }
+        if (productFilterId !== "ALL") {
+            const targetProd = bankProducts.find((p) => p.id === productFilterId);
+            return targetProd?.net_balance ?? 0;
         }
         const b = activeBanks.find((x) => x.id === bankId);
         return b?.net_balance ?? 0;
-    }, [lotFilterId, bankLots, activeBanks, bankId]);
+    }, [lotFilterId, productFilterId, scopedLots, bankProducts, activeBanks, bankId]);
 
     const runPreview = async (overrideStrategy?: "FIFO" | "MIN_TAX") => {
         const amount = parseCurrencyInput(valorRaw);
@@ -279,6 +313,7 @@ export function ResgateModal({
                 method: "POST",
                 body: JSON.stringify({
                     bank_id: bankId,
+                    product_id: productFilterId !== "ALL" ? productFilterId : undefined,
                     lot_id: lotFilterId !== "ALL" ? lotFilterId : undefined,
                     strategy: effStrategy,
                     amount,
@@ -310,6 +345,7 @@ export function ResgateModal({
                 method: "POST",
                 body: JSON.stringify({
                     bank_id: bankId,
+                    product_id: productFilterId !== "ALL" ? productFilterId : undefined,
                     lot_id: lotFilterId !== "ALL" ? lotFilterId : undefined,
                     strategy,
                     amount,
@@ -369,6 +405,7 @@ export function ResgateModal({
                         value={bankId}
                         onChange={(e) => {
                             setBankId(e.target.value);
+                            setProductFilterId("ALL");
                             setLotFilterId("ALL");
                             setPreview(null);
                         }}
@@ -387,7 +424,32 @@ export function ResgateModal({
                     </select>
                 </div>
 
-                {bankLots.length > 1 && (
+                {bankProducts.length > 1 && (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="resg-product" className="label">Caixinha / Produto</label>
+                        <select
+                            id="resg-product"
+                            value={productFilterId}
+                            onChange={(e) => {
+                                setProductFilterId(e.target.value);
+                                setLotFilterId("ALL");
+                                setPreview(null);
+                            }}
+                            className="select"
+                        >
+                            <option value="ALL">
+                                Todas as caixinhas desta instituição ({bankLots.length} lotes)
+                            </option>
+                            {bankProducts.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.name} — {formatBRL(p.net_balance, { hide: hideValues })} ({p.count} {p.count === 1 ? "lote" : "lotes"})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                {scopedLots.length > 1 && (
                     <div className="form-group" style={{ marginBottom: 0 }}>
                         <label htmlFor="resg-lot" className="label">Escopo de Lotes</label>
                         <select
@@ -399,8 +461,12 @@ export function ResgateModal({
                             }}
                             className="select"
                         >
-                            <option value="ALL">Todos os lotes desta instituição ({bankLots.length})</option>
-                            {bankLots.map((l) => (
+                            <option value="ALL">
+                                {productFilterId === "ALL"
+                                    ? `Todos os lotes desta instituição (${scopedLots.length})`
+                                    : `Todos os lotes desta caixinha (${scopedLots.length})`}
+                            </option>
+                            {scopedLots.map((l) => (
                                 <option key={l.lot_id} value={l.lot_id}>
                                     {l.product_name} ({formatDateBR(l.deposit_date)}) — {formatBRL(l.net_balance, { hide: hideValues })}
                                 </option>
@@ -409,7 +475,7 @@ export function ResgateModal({
                     </div>
                 )}
 
-                {lotFilterId === "ALL" && bankLots.length > 1 && (
+                {lotFilterId === "ALL" && scopedLots.length > 1 && (
                     <div>
                         <span className="label">Estratégia de Seleção de Lotes</span>
                         <div className="tabs-bar" style={{ width: "100%" }}>
