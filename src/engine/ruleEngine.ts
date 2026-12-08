@@ -11,6 +11,8 @@ export interface EvaluateLotOptions {
     allocatedTierCap?: number | null;
     /** Série histórica de CDI por data ('YYYY-MM-DD' -> taxa anual %). */
     historicalRates?: Map<string, number>;
+    /** Fatores diários oficiais BCB SGS 12 por data ('YYYY-MM-DD' -> 1 + dailyPct/100). */
+    historicalDailyFactors?: Map<string, number>;
     /** Chaves já ordenadas de historicalRates para composição em O(N+M). */
     sortedRateKeys?: string[];
 }
@@ -94,7 +96,8 @@ export class RuleEngine {
                     annualCdiRate,
                     options?.historicalRates,
                     convention,
-                    options?.sortedRateKeys
+                    options?.sortedRateKeys,
+                    options?.historicalDailyFactors
                 );
                 const g2 = IndexerEngine.compoundByDateSeries(
                     p2,
@@ -103,7 +106,8 @@ export class RuleEngine {
                     annualCdiRate,
                     options?.historicalRates,
                     convention,
-                    options?.sortedRateKeys
+                    options?.sortedRateKeys,
+                    options?.historicalDailyFactors
                 );
                 return g1 + g2;
             }
@@ -114,7 +118,8 @@ export class RuleEngine {
                 annualCdiRate,
                 options?.historicalRates,
                 convention,
-                options?.sortedRateKeys
+                options?.sortedRateKeys,
+                options?.historicalDailyFactors
             );
         };
 
@@ -124,8 +129,9 @@ export class RuleEngine {
         const taxes = TaxEngine.calculateTaxes(totalGrossYieldRaw, calendarDays, ruleVersion.tax_rules_config);
 
         const totalGrossYield = RoundingEngine.round(totalGrossYieldRaw, 2, roundingMode);
-        const iofAmount = RoundingEngine.round(taxes.iofAmount, 2, roundingMode);
-        const irAmount = RoundingEngine.round(taxes.irAmount, 2, roundingMode);
+        // Padrão Receita Federal / B3 / Nubank / MP: IOF e IR na fonte são truncados em 2 casas decimais
+        const iofAmount = RoundingEngine.round(taxes.iofAmount, 2, 'FLOOR');
+        const irAmount = RoundingEngine.round(taxes.irAmount, 2, 'FLOOR');
         // Identidade exata: totalNetYield = totalGrossYield - iofAmount - irAmount (sem deriva de R$ 0,01)
         const totalNetYield = RoundingEngine.round(Math.max(0, totalGrossYield - iofAmount - irAmount), 2, roundingMode);
         const grossBalance = RoundingEngine.round(principal + totalGrossYield, 2, roundingMode);
@@ -156,8 +162,8 @@ export class RuleEngine {
             const prevTaxes = TaxEngine.calculateTaxes(prevYieldRaw, prevCalDays, ruleVersion.tax_rules_config);
 
             const prevGrossYieldRounded = RoundingEngine.round(prevYieldRaw, 2, roundingMode);
-            const prevIofRounded = RoundingEngine.round(prevTaxes.iofAmount, 2, roundingMode);
-            const prevIrRounded = RoundingEngine.round(prevTaxes.irAmount, 2, roundingMode);
+            const prevIofRounded = RoundingEngine.round(prevTaxes.iofAmount, 2, 'FLOOR');
+            const prevIrRounded = RoundingEngine.round(prevTaxes.irAmount, 2, 'FLOOR');
             const prevNetYieldRounded = RoundingEngine.round(
                 Math.max(0, prevGrossYieldRounded - prevIofRounded - prevIrRounded),
                 2,

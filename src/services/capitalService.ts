@@ -16,6 +16,8 @@ import type {
 import type { CapitalBankSummary, CapitalLotSummary, CapitalSummarySnapshot } from '@/types';
 
 const LEGACY_ZERO_UUID = '00000000-0000-0000-0000-000000000000';
+const AUTO_SYNC_COOLDOWN_MS = 30 * 60 * 1000;
+const autoSyncedRangeCache = new Map<string, number>();
 
 export interface CapitalEvaluationContext {
     targetDate: string;
@@ -94,7 +96,7 @@ export async function evaluateCapitalPortfolio(params: {
         supabaseAdmin.from('holidays').select('holiday_date'),
         supabaseAdmin
             .from('daily_rates')
-            .select('reference_date, annual_rate')
+            .select('reference_date, annual_rate, daily_factor')
             .eq('indexer_code', 'CDI')
             .order('reference_date', { ascending: true }),
         params.userId
@@ -164,11 +166,62 @@ export async function evaluateCapitalPortfolio(params: {
     const calendarEngine = new CalendarEngine(customHolidays);
 
     const historicalRates = new Map<string, number>();
+    const historicalDailyFactors = new Map<string, number>();
     for (const r of ratesRes.data || []) {
         if (r.reference_date && r.annual_rate) {
-            historicalRates.set(String(r.reference_date).slice(0, 10), Number(r.annual_rate));
+            const key = String(r.reference_date).slice(0, 10);
+            historicalRates.set(key, Number(r.annual_rate));
+            if (r.daily_factor && Number(r.daily_factor) > 1) {
+                historicalDailyFactors.set(key, Number(r.daily_factor));
+            }
         }
     }
+
+    // Auto-sincroniza série histórica oficial do BCB SGS 12 se faltarem dias úteis desde o aporte mais antigo!
+    const earliestDeposit = allLots.reduce<string | null>((min, l) => {
+        const d = String(l.deposit_date || '').slice(0, 10);
+        if (!d || d > targetDate) return min;
+        return !min || d < min ? d : min;
+    }, null);
+
+    if (earliestDeposit) {
+        const expectedBizDays = calendarEngine.getBusinessDaysList(earliestDeposit, targetDate);
+        let coveredCount = 0;
+        for (const bd of expectedBizDays) {
+            if (historicalDailyFactors.has(bd)) coveredCount += 1;
+        }
+        const coverageRatio = expectedBizDays.length > 0 ? coveredCount / expectedBizDays.length : 1;
+        const rangeKey = `${earliestDeposit}|${targetDate}`;
+        const lastSyncAt = autoSyncedRangeCache.get(rangeKey) || 0;
+
+        if (expectedBizDays.length >= 2 && coverageRatio < 0.85 && Date.now() - lastSyncAt > AUTO_SYNC_COOLDOWN_MS) {
+            autoSyncedRangeCache.set(rangeKey, Date.now());
+            try {
+                const fiveYearsAgo = addDaysYmd(targetDate, -1825);
+                const syncStart = earliestDeposit < fiveYearsAgo ? fiveYearsAgo : earliestDeposit;
+                const series = await IndexerEngine.fetchHistoricalCdiSeriesFromBCB(syncStart, targetDate);
+                if (series.length > 0) {
+                    const upsertRows = series.map((item) => {
+                        historicalRates.set(item.reference_date, item.annual_rate);
+                        historicalDailyFactors.set(item.reference_date, item.daily_factor);
+                        return {
+                            reference_date: item.reference_date,
+                            indexer_code: 'CDI',
+                            annual_rate: item.annual_rate,
+                            daily_factor: item.daily_factor,
+                        };
+                    });
+                    // Persiste no banco para acelerar todas as consultas seguintes
+                    await supabaseAdmin
+                        .from('daily_rates')
+                        .upsert(upsertRows, { onConflict: 'reference_date,indexer_code' });
+                }
+            } catch (syncErr) {
+                console.warn('Auto-sync BCB CDI fallback:', syncErr);
+            }
+        }
+    }
+
     if (!historicalRates.has(cdiInfo.date)) {
         historicalRates.set(cdiInfo.date, cdiInfo.rate);
     }
@@ -271,6 +324,7 @@ export async function evaluateCapitalPortfolio(params: {
                 effectivePrincipal,
                 allocatedTierCap,
                 historicalRates,
+                historicalDailyFactors,
                 sortedRateKeys,
             }
         );
@@ -297,6 +351,7 @@ export async function evaluateCapitalPortfolio(params: {
                     effectivePrincipal,
                     allocatedTierCap: prevCap,
                     historicalRates,
+                    historicalDailyFactors,
                     sortedRateKeys,
                 }
             );

@@ -361,7 +361,7 @@ export default function CalendarPage() {
                         }}
                         className="input mono"
                         aria-label="Ir para mês/ano"
-                        style={{ width: 158, padding: "0.4rem 0.65rem", fontSize: "0.82rem" }}
+                        style={{ width: "auto", minWidth: 185, padding: "0.4rem 0.65rem", fontSize: "0.82rem" }}
                     />
                     <button type="button" onClick={() => setNisOpen(true)} className="btn btn-secondary btn-sm">
                         <Settings2 size={15} /> Configurar NIS
@@ -458,7 +458,7 @@ export default function CalendarPage() {
                 </div>
             </div>
 
-            <div className={styles.layout}>
+            <div className={styles.layoutGrid}>
                 {/* Grade Mensal */}
                 <div className="card">
                     <div className={styles.monthBar}>
@@ -471,7 +471,7 @@ export default function CalendarPage() {
                         </button>
                     </div>
 
-                    <div className={styles.weekdaysGrid}>
+                    <div className={styles.weekdays}>
                         {WEEKDAYS.map((w) => (
                             <div key={w} className={styles.weekday}>{w}</div>
                         ))}
@@ -479,7 +479,7 @@ export default function CalendarPage() {
 
                     <div className={styles.daysGrid}>
                         {Array.from({ length: firstWeekday }).map((_, idx) => (
-                            <div key={`empty-${idx}`} />
+                            <div key={`empty-${idx}`} className={styles.dayEmpty} />
                         ))}
 
                         {Array.from({ length: daysInMonth }, (_, idx) => {
@@ -497,7 +497,7 @@ export default function CalendarPage() {
                                         setSelectedDateStr(dStr);
                                         setViewMode("day");
                                     }}
-                                    className={`${styles.dayCell} ${isToday ? styles.dayCellToday : ""} ${isSelected ? styles.dayCellSelected : ""}`}
+                                    className={`${styles.dayCell} ${isToday ? styles.dayToday : ""} ${isSelected ? styles.daySelected : ""}`}
                                 >
                                     <span className={`${styles.dayNum} mono`}>{dayNum}</span>
                                     {dayEvs.length > 0 && (

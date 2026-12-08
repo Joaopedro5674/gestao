@@ -89,7 +89,9 @@ export class CalendarEngine {
     }
 
     /**
-     * Lista todos os dias úteis no intervalo (startDate, endDate] — padrão Renda Fixa Brasil.
+     * Lista todos os dias úteis no intervalo [startDate, endDate) — padrão B3 / CETIP / Nubank / CDB diário.
+     * O aporte no dia útil D rende o CDI overnight de D (creditado na manhã do próximo dia útil),
+     * enquanto o dia atual (endDate) ainda está em andamento e só credita na manhã seguinte.
      */
     public getBusinessDaysList(startDateStr: string, endDateStr: string): string[] {
         const s = String(startDateStr).slice(0, 10);
@@ -102,11 +104,11 @@ export class CalendarEngine {
 
         const [y1, m1, d1] = s.split('-').map(Number);
         const [y2, m2, d2] = e.split('-').map(Number);
-        let cur = Date.UTC(y1, m1 - 1, d1) + 86400000;
+        let cur = Date.UTC(y1, m1 - 1, d1);
         const end = Date.UTC(y2, m2 - 1, d2);
 
         const list: string[] = [];
-        while (cur <= end) {
+        while (cur < end) {
             // Dia da semana direto pelo timestamp UTC (1970-01-01 = quinta = 4)
             const dow = ((Math.floor(cur / 86400000) + 4) % 7 + 7) % 7;
             if (dow !== 0 && dow !== 6) {
@@ -127,10 +129,10 @@ export class CalendarEngine {
         if (e <= s) return [];
         const [y1, m1, d1] = s.split('-').map(Number);
         const [y2, m2, d2] = e.split('-').map(Number);
-        let cur = Date.UTC(y1, m1 - 1, d1) + 86400000;
+        let cur = Date.UTC(y1, m1 - 1, d1);
         const end = Date.UTC(y2, m2 - 1, d2);
         const list: string[] = [];
-        while (cur <= end) {
+        while (cur < end) {
             list.push(new Date(cur).toISOString().slice(0, 10));
             cur += 86400000;
         }

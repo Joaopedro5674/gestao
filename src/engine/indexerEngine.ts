@@ -56,7 +56,8 @@ export class IndexerEngine {
         fallbackAnnualRate: number,
         historicalRates?: Map<string, number>,
         convention: DayCountConvention = 'BUSINESS_252',
-        preSortedKeys?: string[]
+        preSortedKeys?: string[],
+        historicalDailyFactors?: Map<string, number>
     ): number {
         if (principal <= 0 || dates.length === 0) return Math.max(0, principal);
 
@@ -68,7 +69,9 @@ export class IndexerEngine {
             ? preSortedKeys
             : Array.from(historicalRates.keys()).sort();
 
-        const earliestRate = historicalRates.get(sortedKeys[0]) ?? fallbackAnnualRate;
+        const earliestKey = sortedKeys[0];
+        const earliestRate = historicalRates.get(earliestKey) ?? fallbackAnnualRate;
+        const mult = multiplierPercent / 100;
         let balance = principal;
         let keyIdx = -1;
 
@@ -76,12 +79,20 @@ export class IndexerEngine {
             while (keyIdx + 1 < sortedKeys.length && sortedKeys[keyIdx + 1] <= dateStr) {
                 keyIdx += 1;
             }
-            const usedRate =
-                keyIdx >= 0
-                    ? (historicalRates.get(sortedKeys[keyIdx]) ?? fallbackAnnualRate)
-                    : earliestRate;
-            const factor = this.calculateDailyFactor(usedRate, multiplierPercent, convention);
-            balance *= factor;
+            const refKey = keyIdx >= 0 ? sortedKeys[keyIdx] : earliestKey;
+            const exactDailyFactor =
+                convention === 'BUSINESS_252' ? historicalDailyFactors?.get(refKey) : undefined;
+
+            if (exactDailyFactor && exactDailyFactor > 1) {
+                balance *= 1 + (exactDailyFactor - 1) * mult;
+            } else {
+                const usedRate =
+                    keyIdx >= 0
+                        ? (historicalRates.get(refKey) ?? fallbackAnnualRate)
+                        : earliestRate;
+                const factor = this.calculateDailyFactor(usedRate, multiplierPercent, convention);
+                balance *= factor;
+            }
         }
 
         return balance;

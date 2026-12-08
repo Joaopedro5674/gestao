@@ -299,19 +299,20 @@ export default function SpreadsheetPage() {
         <div className="page-shell">
             <header className="page-header">
                 <div>
-                    <Link
-                        href="/"
-                        style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "0.35rem",
-                            fontSize: "0.8rem",
-                            color: "var(--text-secondary)",
-                            marginBottom: "0.4rem",
-                        }}
-                    >
-                        <ArrowLeft size={14} /> Voltar ao Dashboard
-                    </Link>
+                    <div style={{ marginBottom: "0.4rem" }}>
+                        <Link
+                            href="/"
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "0.35rem",
+                                fontSize: "0.8rem",
+                                color: "var(--text-secondary)",
+                            }}
+                        >
+                            <ArrowLeft size={14} /> Voltar ao Dashboard
+                        </Link>
+                    </div>
                     <div className="page-eyebrow">
                         <FileSpreadsheet size={13} />
                         <span>Consolidação Contábil & IRPF</span>
@@ -429,8 +430,8 @@ export default function SpreadsheetPage() {
 
             {/* Tabelas por Aba */}
             {activeTab === "rentals" && (
-                <div className="table-wrap">
-                    <table className="table">
+                <div className="table-container">
+                    <table className="data-table">
                         <thead>
                             <tr>
                                 <th>Imóvel</th>
@@ -483,8 +484,8 @@ export default function SpreadsheetPage() {
             )}
 
             {activeTab === "expenses" && (
-                <div className="table-wrap">
-                    <table className="table">
+                <div className="table-container">
+                    <table className="data-table">
                         <thead>
                             <tr>
                                 <th>Imóvel</th>
@@ -522,8 +523,8 @@ export default function SpreadsheetPage() {
             )}
 
             {activeTab === "loans" && (
-                <div className="table-wrap">
-                    <table className="table">
+                <div className="table-container">
+                    <table className="data-table">
                         <thead>
                             <tr>
                                 <th>Cliente</th>
@@ -578,8 +579,8 @@ export default function SpreadsheetPage() {
             )}
 
             {activeTab === "capital" && (
-                <div className="table-wrap">
-                    <table className="table">
+                <div className="table-container">
+                    <table className="data-table">
                         <thead>
                             <tr>
                                 <th>Instituição</th>

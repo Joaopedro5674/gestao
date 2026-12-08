@@ -246,7 +246,7 @@ p {
 }
 
 .page-eyebrow {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 0.4rem;
     font-size: 0.7rem;
@@ -798,6 +798,29 @@ p {
 
 .data-table tbody tr:hover {
     background: rgba(255, 255, 255, 0.025);
+}
+
+.data-table tfoot td {
+    padding: 0.9rem 1rem;
+    border-top: 1px solid var(--border-default);
+    background: var(--bg-surface-subtle);
+    font-weight: 700;
+}
+
+.data-table th.num,
+.data-table td.num,
+.num {
+    text-align: right;
+    font-family: var(--font-mono), 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+}
+
+.field-hint {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    margin-top: 0.25rem;
 }
 
 .empty-state {
