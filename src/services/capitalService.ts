@@ -4,7 +4,7 @@ import { IndexerEngine } from '@/engine/indexerEngine';
 import { RuleEngine } from '@/engine/ruleEngine';
 import { TaxEngine } from '@/engine/taxEngine';
 import { RoundingEngine } from '@/engine/roundingEngine';
-import { addDaysYmd, diffCalendarDays, getTodayBRT } from '@/utils/dateBrt';
+import { addDaysYmd, diffCalendarDays, formatDateBR, getTodayBRT, isValidYmd } from '@/utils/dateBrt';
 import type {
     Bank,
     InvestmentLot,
@@ -512,4 +512,152 @@ export function sortLotsForWithdrawal(
         });
     }
     return copy.sort((a, b) => a.deposit_date.localeCompare(b.deposit_date));
+}
+
+export interface RolloverLotResult {
+    closed_lot_id: string;
+    new_lot: InvestmentLot;
+    rollover_date: string;
+    ir_paid: number;
+    iof_paid: number;
+    reinvested_net: number;
+}
+
+/**
+ * Liquida e reaplica atomicamente um lote RDB/CDB no vencimento:
+ *  - Usa trava condicional `.neq('status', 'CLOSED')` para evitar duplicidade em execuções concorrentes.
+ *  - Registra IR/IOF realizados em `withdrawals`, encerra o lote antigo e abre o novo lote com o valor líquido.
+ *  - Rollback completo se qualquer etapa falhar.
+ */
+export async function rolloverMaturedLot(params: {
+    lotId: string;
+    userId?: string | null;
+    rolloverDate?: string | null;
+    preloadedCdi?: { rate: number; date: string; source: string };
+    auto?: boolean;
+}): Promise<RolloverLotResult> {
+    const todayStr = getTodayBRT();
+    const initialCtx = await evaluateCapitalPortfolio({
+        userId: params.userId ?? null,
+        targetDate: todayStr,
+        preloadedCdi: params.preloadedCdi,
+    });
+
+    const baseLot = initialCtx.summary.lots.find((l) => l.lot_id === params.lotId);
+    const rawLot = initialCtx.rawLots.find((l) => l.id === params.lotId);
+
+    if (!baseLot || !rawLot || baseLot.net_balance <= 0 || rawLot.status === 'CLOSED') {
+        throw new Error('Lote ativo não encontrado ou já encerrado.');
+    }
+
+    const reqDate = params.rolloverDate ? String(params.rolloverDate).slice(0, 10) : null;
+    const defaultDate =
+        baseLot.maturity_date && baseLot.maturity_date <= todayStr ? baseLot.maturity_date : todayStr;
+    const rolloverDate = reqDate && isValidYmd(reqDate) ? reqDate : defaultDate;
+
+    if (rolloverDate > todayStr) {
+        throw new Error('A data de reaplicação não pode ser futura.');
+    }
+    if (rolloverDate < baseLot.deposit_date) {
+        throw new Error('A data de reaplicação não pode ser anterior ao aporte.');
+    }
+
+    const evalCtx =
+        rolloverDate === todayStr
+            ? initialCtx
+            : await evaluateCapitalPortfolio({
+                  userId: params.userId ?? null,
+                  targetDate: rolloverDate,
+                  preloadedCdi: params.preloadedCdi,
+              });
+
+    const evaluated = evalCtx.summary.lots.find((l) => l.lot_id === params.lotId);
+    if (!evaluated || evaluated.net_balance <= 0) {
+        throw new Error('Saldo indisponível na data de reaplicação.');
+    }
+
+    const netReinvest = RoundingEngine.round(evaluated.net_balance, 2);
+
+    // 1. Trava atômica: marca o lote como CLOSED somente se ainda não estiver CLOSED (idempotente!)
+    const { data: closedRows, error: closeErr } = await supabaseAdmin
+        .from('investment_lots')
+        .update({
+            current_balance: 0,
+            status: 'CLOSED',
+            closed_at: rolloverDate,
+        })
+        .eq('id', params.lotId)
+        .neq('status', 'CLOSED')
+        .select('id');
+
+    if (closeErr) throw closeErr;
+    if (!closedRows || closedRows.length === 0) {
+        throw new Error('Lote já foi reaplicado anteriormente.');
+    }
+
+    // 2. Registra liquidação do ciclo encerrado em withdrawals
+    const { data: insertedW, error: wErr } = await supabaseAdmin
+        .from('withdrawals')
+        .insert({
+            lot_id: params.lotId,
+            withdrawal_date: rolloverDate,
+            amount_requested: netReinvest,
+            principal_withdrawn: evaluated.effective_principal,
+            gross_yield_realized: evaluated.total_gross_yield,
+            iof_paid: evaluated.iof_amount,
+            ir_paid: evaluated.ir_amount,
+            net_received: netReinvest,
+        })
+        .select('id')
+        .single();
+
+    if (wErr || !insertedW?.id) {
+        await supabaseAdmin
+            .from('investment_lots')
+            .update({
+                current_balance: rawLot.current_balance,
+                status: rawLot.status,
+                closed_at: rawLot.closed_at ?? null,
+            })
+            .eq('id', params.lotId);
+        throw wErr || new Error('Falha ao registrar liquidação do lote vencido.');
+    }
+
+    // 3. Cria novo lote reaplicado com o saldo líquido (recomeça novo ciclo RDB)
+    const notePrefix = params.auto ? 'Reaplicação automática no vencimento' : 'Reaplicação de vencimento';
+    const { data: newLot, error: newLotErr } = await supabaseAdmin
+        .from('investment_lots')
+        .insert({
+            user_id: rawLot.user_id,
+            product_rule_version_id: rawLot.product_rule_version_id,
+            deposit_date: rolloverDate,
+            initial_principal: netReinvest,
+            current_balance: netReinvest,
+            status: 'ACTIVE',
+            notes: `${notePrefix} (lote anterior de ${formatDateBR(baseLot.deposit_date)} · IR pago R$ ${evaluated.ir_amount.toFixed(2).replace('.', ',')})`,
+        })
+        .select()
+        .single();
+
+    if (newLotErr || !newLot) {
+        await supabaseAdmin
+            .from('investment_lots')
+            .update({
+                current_balance: rawLot.current_balance,
+                status: rawLot.status,
+                closed_at: rawLot.closed_at ?? null,
+            })
+            .eq('id', params.lotId);
+        await supabaseAdmin.from('withdrawals').delete().eq('id', insertedW.id);
+        throw newLotErr || new Error('Falha ao criar novo lote reaplicado.');
+    }
+
+    return {
+        closed_lot_id: params.lotId,
+        new_lot: newLot as InvestmentLot,
+        rollover_date: rolloverDate,
+        ir_paid: evaluated.ir_amount,
+        iof_paid: evaluated.iof_amount,
+        reinvested_net: netReinvest,
+    };
 }

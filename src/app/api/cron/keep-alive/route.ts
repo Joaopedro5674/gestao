@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { requireCronOrUserAuth } from '@/lib/apiAuth';
-import { evaluateCapitalPortfolio, resolveCurrentCdi } from '@/services/capitalService';
+import { evaluateCapitalPortfolio, resolveCurrentCdi, rolloverMaturedLot } from '@/services/capitalService';
 import { IndexerEngine } from '@/engine/indexerEngine';
 import { getNowBRT } from '@/utils/dateBrt';
 
@@ -18,6 +18,7 @@ export async function GET(request: Request) {
     let cdiRateUsed = 14.15;
     let snapshotsUpserted = 0;
     let rentalsGenerated = 0;
+    let lotsRolledOver = 0;
 
     try {
         // 1. Heartbeat no banco
@@ -91,12 +92,46 @@ export async function GET(request: Request) {
             }
         }
 
-        // 4. Gravar snapshots diários de Capital em batch upsert (reutilizando cdiInfo, sem dupla chamada BCB)
-        const ctx = await evaluateCapitalPortfolio({
-            userId: auth.authorizedBy === 'user' ? (auth.userId || null) : null,
+        // 4. Reaplicação automática de lotes RDB/CDB que atingiram a data de vencimento (espelha Nubank)
+        const scopedUserId = auth.authorizedBy === 'user' ? (auth.userId || null) : null;
+        let ctx = await evaluateCapitalPortfolio({
+            userId: scopedUserId,
             targetDate: todayStr,
             preloadedCdi: cdiInfo,
         });
+
+        for (let pass = 0; pass < 3; pass++) {
+            const maturedLots = ctx.summary.lots.filter(
+                (l) => l.maturity_date && l.maturity_date <= todayStr
+            );
+            if (maturedLots.length === 0) break;
+
+            let rolledThisPass = 0;
+            for (const lot of maturedLots) {
+                try {
+                    await rolloverMaturedLot({
+                        lotId: lot.lot_id,
+                        userId: scopedUserId,
+                        rolloverDate: lot.maturity_date,
+                        preloadedCdi: cdiInfo,
+                        auto: true,
+                    });
+                    lotsRolledOver += 1;
+                    rolledThisPass += 1;
+                } catch (rollErr) {
+                    console.warn(`Auto-rollover warning for lot ${lot.lot_id}:`, rollErr);
+                }
+            }
+            if (rolledThisPass === 0) break;
+
+            ctx = await evaluateCapitalPortfolio({
+                userId: scopedUserId,
+                targetDate: todayStr,
+                preloadedCdi: cdiInfo,
+            });
+        }
+
+        // 5. Gravar snapshots diários de Capital em batch upsert (reutilizando cdiInfo, sem dupla chamada BCB)
 
         if (ctx.summary.lots.length > 0) {
             const snapshotRows = ctx.summary.lots.map((lot) => ({
@@ -130,7 +165,7 @@ export async function GET(request: Request) {
             status: 'ok',
             source: triggerType,
             type: triggerType,
-            message: `CDI ${cdiRateUsed}% | ${snapshotsUpserted} snapshots | ${rentalsGenerated} mensalidades`,
+            message: `CDI ${cdiRateUsed}% | ${snapshotsUpserted} snapshots | ${rentalsGenerated} mensalidades${lotsRolledOver > 0 ? ` | ${lotsRolledOver} RDB(s) reaplicado(s)` : ''}`,
         };
 
         const { error: logErr } = await supabaseAdmin.from('cron_logs').insert(logPayload);
@@ -152,6 +187,7 @@ export async function GET(request: Request) {
             cdi_source: cdiInfo.source,
             snapshots_upserted: snapshotsUpserted,
             rentals_generated: rentalsGenerated,
+            lots_rolled_over: lotsRolledOver,
         });
     } catch (err) {
         console.error('Error in GET /api/cron/keep-alive:', err);
