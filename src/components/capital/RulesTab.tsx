@@ -39,6 +39,7 @@ export default function RulesTab({
     const [cdiPct, setCdiPct] = useState("100");
     const [tierCapRaw, setTierCapRaw] = useState("");
     const [excessPct, setExcessPct] = useState("100");
+    const [maturityDaysRaw, setMaturityDaysRaw] = useState("");
     const [taxRegime, setTaxRegime] = useState<"STANDARD" | "NO_IOF" | "EXEMPT">("STANDARD");
     const [savingRule, setSavingRule] = useState(false);
 
@@ -90,12 +91,14 @@ export default function RulesTab({
                     tier_cap_limit: tierCap > 0 ? tierCap : null,
                     tier_secondary_percentage: tierCap > 0 ? (Number.isFinite(parsedExcess) ? parsedExcess : 100) : null,
                     tax_regime: taxRegime,
+                    maturity_days: maturityDaysRaw.trim() ? Math.floor(Number(maturityDaysRaw)) : null,
                 }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Falha ao cadastrar produto");
             setProductName("");
             setTierCapRaw("");
+            setMaturityDaysRaw("");
             showToast("Produto e regra cadastrados!", "success");
             await onSuccessRefresh();
         } catch (err) {
@@ -214,18 +217,33 @@ export default function RulesTab({
                         </div>
                     </div>
 
-                    <div className="form-group">
-                        <label htmlFor="rule-tax" className="label">Regime Tributário</label>
-                        <select
-                            id="rule-tax"
-                            value={taxRegime}
-                            onChange={(e) => setTaxRegime(e.target.value as "STANDARD" | "NO_IOF" | "EXEMPT")}
-                            className="select"
-                        >
-                            <option value="STANDARD">Padrão Renda Fixa (IOF 30d + IR Regressivo)</option>
-                            <option value="NO_IOF">Isento de IOF (apenas IR Regressivo)</option>
-                            <option value="EXEMPT">Isento Total (LCI / LCA — 0% IOF e 0% IR)</option>
-                        </select>
+                    <div className="grid-2" style={{ gap: "0.65rem" }}>
+                        <div className="form-group">
+                            <label htmlFor="rule-tax" className="label">Regime Tributário</label>
+                            <select
+                                id="rule-tax"
+                                value={taxRegime}
+                                onChange={(e) => setTaxRegime(e.target.value as "STANDARD" | "NO_IOF" | "EXEMPT")}
+                                className="select"
+                            >
+                                <option value="STANDARD">Padrão Renda Fixa (IOF 30d + IR Regressivo)</option>
+                                <option value="NO_IOF">Isento de IOF (apenas IR Regressivo)</option>
+                                <option value="EXEMPT">Isento Total (LCI / LCA — 0% IOF e 0% IR)</option>
+                            </select>
+                        </div>
+                        <div className="form-group">
+                            <label htmlFor="rule-maturity" className="label">Vencimento RDB/CDB (dias)</label>
+                            <input
+                                id="rule-maturity"
+                                type="number"
+                                min="1"
+                                max="7300"
+                                placeholder="Ex: 730 (2 anos) ou vazio"
+                                value={maturityDaysRaw}
+                                onChange={(e) => setMaturityDaysRaw(e.target.value)}
+                                className="input mono"
+                            />
+                        </div>
                     </div>
 
                     <button type="submit" className="btn btn-primary btn-sm" disabled={savingRule || banks.length === 0}>
@@ -319,6 +337,11 @@ export default function RulesTab({
                                                                     ? "Sem IOF"
                                                                     : "IOF + IR"}
                                                         </span>
+                                                        {rule.product?.maturity_days && Number(rule.product.maturity_days) > 0 && (
+                                                            <span className="badge badge-neutral mono">
+                                                                Venc. {rule.product.maturity_days}d
+                                                            </span>
+                                                        )}
                                                     </div>
 
                                                     <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>

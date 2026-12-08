@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Trash2, ShieldCheck, Clock, Layers, ArrowDownLeft, ArrowUpDown, TrendingDown } from "lucide-react";
+import { Trash2, ShieldCheck, Clock, Layers, ArrowDownLeft, ArrowUpDown, TrendingDown, CalendarClock, RefreshCw } from "lucide-react";
 import { formatBRL } from "@/utils/formatters";
 import { formatDateBR } from "@/utils/dateBrt";
 import type { CapitalBankSummary, CapitalLotSummary } from "./types";
@@ -14,9 +14,10 @@ interface LotsTabProps {
     hideValues: boolean;
     onRequestDeleteLot: (lot: CapitalLotSummary) => void;
     onRequestWithdrawLot?: (lot: CapitalLotSummary) => void;
+    onRequestRolloverLot?: (lot: CapitalLotSummary) => void;
 }
 
-type LotSort = "newest" | "oldest" | "largest" | "tax_drop";
+type LotSort = "newest" | "oldest" | "largest" | "tax_drop" | "maturity";
 
 export default function LotsTab({
     lots,
@@ -26,6 +27,7 @@ export default function LotsTab({
     hideValues,
     onRequestDeleteLot,
     onRequestWithdrawLot,
+    onRequestRolloverLot,
 }: LotsTabProps) {
     const [sortBy, setSortBy] = useState<LotSort>("newest");
 
@@ -34,6 +36,11 @@ export default function LotsTab({
         return [...list].sort((a, b) => {
             if (sortBy === "oldest") return a.deposit_date.localeCompare(b.deposit_date);
             if (sortBy === "largest") return b.net_balance - a.net_balance;
+            if (sortBy === "maturity") {
+                const mA = a.days_until_maturity ?? 999999;
+                const mB = b.days_until_maturity ?? 999999;
+                return mA - mB;
+            }
             if (sortBy === "tax_drop") {
                 const dropA = a.days_until_iof_free > 0 ? a.days_until_iof_free : (a.days_until_next_ir_drop ?? 9999);
                 const dropB = b.days_until_iof_free > 0 ? b.days_until_iof_free : (b.days_until_next_ir_drop ?? 9999);
@@ -82,6 +89,7 @@ export default function LotsTab({
                             <option value="oldest">Mais Antigos (FIFO)</option>
                             <option value="largest">Maior Saldo</option>
                             <option value="tax_drop">Próx. Queda IOF/IR</option>
+                            <option value="maturity">Próx. Vencimento RDB</option>
                         </select>
                     </div>
                 )}
@@ -163,6 +171,24 @@ export default function LotsTab({
                                                         <TrendingDown size={11} /> IR {lot.ir_rate_pct}% → {lot.next_ir_rate_pct}% em {lot.days_until_next_ir_drop}d
                                                     </span>
                                                 )}
+
+                                            {lot.maturity_date && lot.days_until_maturity != null && (
+                                                <span
+                                                    className={`badge mono ${
+                                                        lot.days_until_maturity <= 0
+                                                            ? "badge-danger"
+                                                            : lot.days_until_maturity <= 15
+                                                                ? "badge-warning"
+                                                                : "badge-neutral"
+                                                    }`}
+                                                    title={`Vencimento automático do título em ${formatDateBR(lot.maturity_date)}`}
+                                                >
+                                                    <CalendarClock size={11} />
+                                                    {lot.days_until_maturity <= 0
+                                                        ? `Venceu ${formatDateBR(lot.maturity_date)}`
+                                                        : `Vence ${formatDateBR(lot.maturity_date)} (${lot.days_until_maturity}d)`}
+                                                </span>
+                                            )}
                                         </div>
 
                                         <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.3rem" }}>
@@ -190,6 +216,18 @@ export default function LotsTab({
                                                 {formatBRL(lot.net_balance, { hide: hideValues })}
                                             </div>
                                         </div>
+                                        {onRequestRolloverLot &&
+                                            lot.days_until_maturity != null &&
+                                            lot.days_until_maturity <= 7 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onRequestRolloverLot(lot)}
+                                                    className="btn btn-primary btn-sm"
+                                                    title="Registrar vencimento e reaplicação automática do valor líquido"
+                                                >
+                                                    <RefreshCw size={13} /> Reaplicar
+                                                </button>
+                                            )}
                                         {onRequestWithdrawLot && lot.net_balance > 0 && (
                                             <button
                                                 type="button"

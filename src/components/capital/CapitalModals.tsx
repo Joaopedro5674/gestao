@@ -746,6 +746,7 @@ export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) 
     const [cdiPct, setCdiPct] = useState("100");
     const [tierCapRaw, setTierCapRaw] = useState("");
     const [excessPct, setExcessPct] = useState("100");
+    const [maturityDaysRaw, setMaturityDaysRaw] = useState("");
     const [taxRegime, setTaxRegime] = useState<"STANDARD" | "NO_IOF" | "EXEMPT">("STANDARD");
     const [saving, setSaving] = useState(false);
 
@@ -760,6 +761,11 @@ export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) 
             );
             setExcessPct(
                 rule.tier_secondary_percentage != null ? String(rule.tier_secondary_percentage) : "100"
+            );
+            setMaturityDaysRaw(
+                rule.product?.maturity_days != null && Number(rule.product.maturity_days) > 0
+                    ? String(rule.product.maturity_days)
+                    : ""
             );
             setTaxRegime(rule.tax_regime || "STANDARD");
         }
@@ -781,6 +787,7 @@ export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) 
                     tier_cap_limit: tierCap > 0 ? tierCap : null,
                     tier_secondary_percentage: tierCap > 0 ? (Number.isFinite(parsedExcess) ? parsedExcess : 100) : null,
                     tax_regime: taxRegime,
+                    maturity_days: maturityDaysRaw.trim() ? Math.floor(Number(maturityDaysRaw)) : null,
                 }),
             });
             const data = await res.json().catch(() => ({}));
@@ -865,7 +872,7 @@ export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) 
                         />
                     </div>
                 </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
+                <div className="form-group">
                     <label htmlFor="edit-rule-tax" className="label">Regime Tributário</label>
                     <select
                         id="edit-rule-tax"
@@ -877,6 +884,22 @@ export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) 
                         <option value="NO_IOF">Isento de IOF (apenas IR Regressivo)</option>
                         <option value="EXEMPT">Isento Total (LCI / LCA — 0% IOF e 0% IR)</option>
                     </select>
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label htmlFor="edit-rule-maturity" className="label">Vencimento do Título (dias corridos)</label>
+                    <input
+                        id="edit-rule-maturity"
+                        type="number"
+                        min="1"
+                        max="7300"
+                        placeholder="Ex: 730 (2 anos Nubank) ou vazio"
+                        value={maturityDaysRaw}
+                        onChange={(e) => setMaturityDaysRaw(e.target.value)}
+                        className="input mono"
+                    />
+                    <div className="field-hint">
+                        Avisa automaticamente no Painel, Calendário e WhatsApp quando o lote estiver perto de vencer e reaplicar.
+                    </div>
                 </div>
             </form>
         </Modal>

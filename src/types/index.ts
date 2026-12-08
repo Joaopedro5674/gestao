@@ -166,4 +166,7 @@ export interface CapitalLotSummary {
     next_ir_rate_pct?: number | null;
     days_until_next_ir_drop?: number | null;
     tax_step_drop_gain?: number;
+    maturity_days?: number | null;
+    maturity_date?: string | null;
+    days_until_maturity?: number | null;
 }

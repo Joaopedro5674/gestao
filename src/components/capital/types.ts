@@ -13,6 +13,7 @@ export interface CapitalRuleItem {
         id: string;
         bank_id: string;
         name: string;
+        maturity_days?: number | null;
     };
     bank?: {
         id: string;

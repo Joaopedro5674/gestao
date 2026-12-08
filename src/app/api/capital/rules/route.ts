@@ -146,9 +146,16 @@ export async function POST(request: Request) {
                 ? Number(body.tier_secondary_percentage)
                 : null;
         const taxRegime = String(body.tax_regime || 'STANDARD').toUpperCase();
+        const maturityDays =
+            body.maturity_days !== null && body.maturity_days !== undefined && body.maturity_days !== ''
+                ? Math.floor(Number(body.maturity_days))
+                : null;
 
         if (!bankId || !productName) {
             return NextResponse.json({ error: 'Banco e nome do produto são obrigatórios.' }, { status: 400 });
+        }
+        if (maturityDays !== null && (!Number.isFinite(maturityDays) || maturityDays < 1 || maturityDays > 7300)) {
+            return NextResponse.json({ error: 'Prazo de vencimento inválido (1 a 7300 dias).' }, { status: 400 });
         }
         if (!Number.isFinite(indexerPercentage) || indexerPercentage <= 0 || indexerPercentage > 500) {
             return NextResponse.json({ error: 'Percentual do CDI inválido.' }, { status: 400 });
@@ -179,6 +186,7 @@ export async function POST(request: Request) {
                 name: productName,
                 product_code: productCode,
                 active: true,
+                ...(maturityDays !== null ? { maturity_days: maturityDays } : {}),
             })
             .select()
             .single();
@@ -239,17 +247,32 @@ export async function PUT(request: Request) {
                 ? Number(body.tier_secondary_percentage)
                 : null;
         const taxRegime = String(body.tax_regime || 'STANDARD').toUpperCase();
+        const hasMaturityField = Object.prototype.hasOwnProperty.call(body, 'maturity_days');
+        const maturityDays =
+            hasMaturityField &&
+            body.maturity_days !== null &&
+            body.maturity_days !== undefined &&
+            body.maturity_days !== ''
+                ? Math.floor(Number(body.maturity_days))
+                : null;
 
         if (!productId || !productName) {
             return NextResponse.json({ error: 'ID e nome do produto são obrigatórios.' }, { status: 400 });
+        }
+        if (maturityDays !== null && (!Number.isFinite(maturityDays) || maturityDays < 1 || maturityDays > 7300)) {
+            return NextResponse.json({ error: 'Prazo de vencimento inválido (1 a 7300 dias).' }, { status: 400 });
         }
         if (!Number.isFinite(indexerPercentage) || indexerPercentage <= 0 || indexerPercentage > 500) {
             return NextResponse.json({ error: 'Percentual do CDI inválido.' }, { status: 400 });
         }
 
+        const productUpdatePayload: Record<string, unknown> = { name: productName };
+        if (hasMaturityField) {
+            productUpdatePayload.maturity_days = maturityDays;
+        }
         const { error: prodErr } = await supabaseAdmin
             .from('products')
-            .update({ name: productName })
+            .update(productUpdatePayload)
             .eq('id', productId);
         if (prodErr) throw prodErr;
 

@@ -18,6 +18,7 @@ export interface Product {
     name: string;
     product_code: string;
     active: boolean;
+    maturity_days?: number | null;
     bank?: Bank;
 }
 

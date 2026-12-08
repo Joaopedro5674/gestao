@@ -39,10 +39,33 @@ export async function GET(request: Request) {
                 bank_name: l.bank_name,
                 product_name: l.product_name,
                 deposit_date: l.deposit_date,
+                ir_rate_pct: l.ir_rate_pct,
+                next_ir_rate_pct: l.next_ir_rate_pct,
+                days_until_next_ir_drop: l.days_until_next_ir_drop,
                 current_ir_pct: l.ir_rate_pct,
                 next_ir_pct: l.next_ir_rate_pct,
                 days_until_drop: l.days_until_next_ir_drop,
                 net_balance: l.net_balance,
+            }));
+
+        const alertasVencimento = s.lots
+            .filter(
+                (l) =>
+                    l.days_until_maturity !== null &&
+                    l.days_until_maturity !== undefined &&
+                    l.days_until_maturity <= 15
+            )
+            .sort((a, b) => (a.days_until_maturity ?? 999) - (b.days_until_maturity ?? 999))
+            .map((l) => ({
+                lot_id: l.lot_id,
+                bank_name: l.bank_name,
+                product_name: l.product_name,
+                deposit_date: l.deposit_date,
+                maturity_date: l.maturity_date,
+                maturity_date_br: l.maturity_date ? formatDateBR(l.maturity_date) : '',
+                days_until_maturity: l.days_until_maturity,
+                net_balance: l.net_balance,
+                ir_amount: l.ir_amount,
             }));
 
         const bankLines = s.banks
@@ -72,6 +95,18 @@ export async function GET(request: Request) {
                       .join('\n')
                 : '';
 
+        const maturityLines =
+            alertasVencimento.length > 0
+                ? `\n📆 *Vencimentos de RDB/CDB (Reaplicação):*\n` +
+                  alertasVencimento
+                      .map((a) =>
+                          (a.days_until_maturity ?? 0) <= 0
+                              ? `• ⚠️ ${a.bank_name} (${a.product_name}): venceu em ${a.maturity_date_br} (${formatBRL(a.net_balance)} líq.)`
+                              : `• ${a.bank_name} (${a.product_name}): vence em ${a.days_until_maturity}d (${a.maturity_date_br} · ${formatBRL(a.net_balance)})`
+                      )
+                      .join('\n')
+                : '';
+
         const whatsappMessage = [
             `📊 *Resumo Diário de Capital — ${formatDateBR(todayStr)}*`,
             `CDI BCB: ${s.cdi_annual_rate.toFixed(2).replace('.', ',')}% a.a.${s.weighted_cdi_pct ? ` · Carteira: ${s.weighted_cdi_pct.toFixed(1).replace('.', ',')}% CDI` : ''}`,
@@ -84,6 +119,7 @@ export async function GET(request: Request) {
             bankLines ? `\n🏦 *Por Instituição:*\n${bankLines}` : '',
             iofLines,
             irLines,
+            maturityLines,
         ]
             .filter(Boolean)
             .join('\n');
@@ -105,6 +141,7 @@ export async function GET(request: Request) {
             banks: s.banks,
             alertas_iof: alertasIof,
             alertas_ir: alertasIr,
+            alertas_vencimento: alertasVencimento,
             message: whatsappMessage,
         });
     } catch (err) {

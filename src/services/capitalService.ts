@@ -4,7 +4,7 @@ import { IndexerEngine } from '@/engine/indexerEngine';
 import { RuleEngine } from '@/engine/ruleEngine';
 import { TaxEngine } from '@/engine/taxEngine';
 import { RoundingEngine } from '@/engine/roundingEngine';
-import { addDaysYmd, getTodayBRT } from '@/utils/dateBrt';
+import { addDaysYmd, diffCalendarDays, getTodayBRT } from '@/utils/dateBrt';
 import type {
     Bank,
     InvestmentLot,
@@ -382,6 +382,14 @@ export async function evaluateCapitalPortfolio(params: {
         const iofExempt = taxRegime === 'NO_IOF' || taxRegime === 'EXEMPT' || state.calendarDays >= 30;
         const daysUntilIofFree = iofExempt ? 0 : Math.max(0, 30 - state.calendarDays);
         const irDrop = TaxEngine.getNextIrBracketInfo(state.calendarDays, version.tax_rules_config);
+        const maturityDays =
+            product?.maturity_days !== null &&
+            product?.maturity_days !== undefined &&
+            Number(product.maturity_days) > 0
+                ? Math.floor(Number(product.maturity_days))
+                : null;
+        const maturityDate = maturityDays ? addDaysYmd(depositDate, maturityDays) : null;
+        const daysUntilMaturity = maturityDate ? diffCalendarDays(targetDate, maturityDate) : null;
 
         evaluatedLots.push({
             lot_id: lot.id,
@@ -421,6 +429,9 @@ export async function evaluateCapitalPortfolio(params: {
             next_ir_rate_pct: irDrop.nextRatePct,
             days_until_next_ir_drop: irDrop.daysUntilDrop,
             tax_step_drop_gain: state.taxStepDropGain,
+            maturity_days: maturityDays,
+            maturity_date: maturityDate,
+            days_until_maturity: daysUntilMaturity,
         });
 
         totalPrincipal += effectivePrincipal;

@@ -250,6 +250,18 @@ export default function CalendarPage() {
                     });
                 }
             }
+            if (lot.maturity_date && lot.maturity_date.startsWith(currentYm)) {
+                events.push({
+                    id: `cap-mat-${lot.lot_id}`,
+                    dateStr: lot.maturity_date,
+                    category: "capital",
+                    title: `${lot.bank_name} — Vencimento RDB (${lot.product_name})`,
+                    subtitle: `Reaplicação automática · Aporte ${formatDateBR(lot.deposit_date)}`,
+                    amount: lot.net_balance,
+                    status: lot.maturity_date < todayStr ? "atrasado" : "pendente",
+                    href: "/capital",
+                });
+            }
         }
 
         return events.sort(

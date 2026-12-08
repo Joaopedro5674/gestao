@@ -82,6 +82,7 @@ export default function CapitalPage() {
     const [deleteBankTarget, setDeleteBankTarget] = useState<CapitalBankItem | null>(null);
     const [deleteRuleTarget, setDeleteRuleTarget] = useState<CapitalRuleItem | null>(null);
     const [consolidateTarget, setConsolidateTarget] = useState<CapitalBankSummary | null>(null);
+    const [rolloverTarget, setRolloverTarget] = useState<CapitalLotSummary | null>(null);
 
     const loadCore = useCallback(async (isInitial = false) => {
         if (isInitial) setLoading(true);
@@ -254,6 +255,26 @@ export default function CapitalPage() {
         }
         showToast(`${data.lots_closed} lotes consolidados por produto!`, "success");
         setConsolidateTarget(null);
+        await handleMutationSuccess();
+    };
+
+    const handleRolloverLot = async () => {
+        if (!rolloverTarget) return;
+        const res = await authFetch("/api/capital/lots/rollover", {
+            method: "POST",
+            body: JSON.stringify({ lot_id: rolloverTarget.lot_id }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            showToast(data.error || "Não foi possível reaplicar o lote.", "error");
+            setRolloverTarget(null);
+            return;
+        }
+        showToast(
+            `Lote reaplicado! IR recolhido: ${formatBRL(Number(data.ir_paid || 0))} · Novo principal: ${formatBRL(Number(data.reinvested_net || 0))}`,
+            "success"
+        );
+        setRolloverTarget(null);
         await handleMutationSuccess();
     };
 
@@ -535,6 +556,7 @@ export default function CapitalPage() {
                         setResgateInitialLot(lot);
                         setResgateOpen(true);
                     }}
+                    onRequestRolloverLot={setRolloverTarget}
                 />
             )}
 
@@ -643,6 +665,16 @@ export default function CapitalPage() {
                 confirmText="Consolidar Mesmo Assim"
                 type="warning"
                 onConfirm={handleConsolidate}
+            />
+
+            <ConfirmationModal
+                isOpen={Boolean(rolloverTarget)}
+                onClose={() => setRolloverTarget(null)}
+                title="Reaplicar Lote no Vencimento"
+                description={`Confirmar vencimento e reaplicação automática do lote ${rolloverTarget?.bank_name || ""} (${rolloverTarget?.product_name || ""})? O IR do ciclo (${rolloverTarget ? formatBRL(rolloverTarget.ir_amount) : ""}) será registrado e um novo lote será aberto com o saldo líquido de ${rolloverTarget ? formatBRL(rolloverTarget.net_balance) : ""}, reiniciando a contagem de prazo.`}
+                confirmText="Confirmar Reaplicação"
+                type="primary"
+                onConfirm={handleRolloverLot}
             />
         </div>
     );

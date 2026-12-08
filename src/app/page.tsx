@@ -333,6 +333,26 @@ export default function DashboardPage() {
                     sortScore: 120 + lot.days_until_next_ir_drop,
                 });
             }
+            if (
+                lot.maturity_date &&
+                lot.days_until_maturity !== null &&
+                lot.days_until_maturity !== undefined &&
+                lot.days_until_maturity <= 15
+            ) {
+                list.push({
+                    id: `cap-mat-${lot.lot_id}`,
+                    severity: lot.days_until_maturity <= 0 ? "danger" : "warning",
+                    category: "Capital",
+                    title:
+                        lot.days_until_maturity <= 0
+                            ? `${lot.bank_name} (${lot.product_name}) — Lote venceu em ${formatDateBR(lot.maturity_date)}`
+                            : `${lot.bank_name} (${lot.product_name}) — RDB vence em ${lot.days_until_maturity}d`,
+                    subtitle: `Aporte ${formatDateBR(lot.deposit_date)} · Reaplicar no Capital para reiniciar ciclo`,
+                    amount: lot.net_balance,
+                    href: "/capital",
+                    sortScore: lot.days_until_maturity <= 0 ? -5 : 50 + lot.days_until_maturity,
+                });
+            }
         }
 
         return list.sort((a, b) => a.sortScore - b.sortScore);
