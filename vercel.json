@@ -2,7 +2,7 @@
     "crons": [
         {
             "path": "/api/cron/keep-alive?type=anti_hibernation",
-            "schedule": "0 11 * * *"
+            "schedule": "45 12 * * *"
         },
         {
             "path": "/api/cron/keep-alive?type=fallback",
@@ -15,20 +15,11 @@
             "headers": [
                 {
                     "key": "Content-Type",
-                    "value": "application/json"
+                    "value": "application/manifest+json; charset=utf-8"
                 },
                 {
                     "key": "Cache-Control",
                     "value": "public, max-age=0, must-revalidate"
-                }
-            ]
-        },
-        {
-            "source": "/sw.js",
-            "headers": [
-                {
-                    "key": "Cache-Control",
-                    "value": "no-cache, no-store, must-revalidate"
                 }
             ]
         }

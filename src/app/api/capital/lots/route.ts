@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { requireAuthenticatedUser } from '@/lib/apiAuth';
 import { buildUserScopeOr } from '@/services/capitalService';
-import { getTodayBRT } from '@/utils/dateBrt';
+import { getTodayBRT, isValidYmd } from '@/utils/dateBrt';
 import { RoundingEngine } from '@/engine/roundingEngine';
 
 export async function GET(request: Request) {
@@ -32,7 +32,8 @@ export async function POST(request: Request) {
         const body = await request.json();
         const ruleVersionId = String(body.product_rule_version_id || '').trim();
         const principal = RoundingEngine.round(Number(body.initial_principal ?? body.amount), 2);
-        const depositDate = String(body.deposit_date || getTodayBRT()).slice(0, 10);
+        const todayStr = getTodayBRT();
+        const depositDate = String(body.deposit_date || todayStr).slice(0, 10);
         const notes = body.notes ? String(body.notes).trim().slice(0, 300) : null;
 
         if (!ruleVersionId) {
@@ -41,8 +42,22 @@ export async function POST(request: Request) {
         if (!Number.isFinite(principal) || principal <= 0) {
             return NextResponse.json({ error: 'Valor do aporte deve ser maior que zero.' }, { status: 400 });
         }
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(depositDate)) {
+        if (!isValidYmd(depositDate)) {
             return NextResponse.json({ error: 'Data do aporte inválida.' }, { status: 400 });
+        }
+        if (depositDate > todayStr) {
+            return NextResponse.json({ error: 'A data do aporte não pode ser futura.' }, { status: 400 });
+        }
+
+        // Verifica se a regra existe
+        const { data: ruleExists } = await supabaseAdmin
+            .from('product_rule_versions')
+            .select('id')
+            .eq('id', ruleVersionId)
+            .maybeSingle();
+
+        if (!ruleExists) {
+            return NextResponse.json({ error: 'Regra de produto não encontrada.' }, { status: 404 });
         }
 
         const { data, error } = await supabaseAdmin
@@ -78,17 +93,32 @@ export async function DELETE(request: Request) {
             return NextResponse.json({ error: 'ID do lote ausente.' }, { status: 400 });
         }
 
-        // Remove registros filhos antes de apagar o lote (evita erro de FK)
-        await supabaseAdmin.from('daily_snapshots').delete().eq('lot_id', id);
-        await supabaseAdmin.from('withdrawals').delete().eq('lot_id', id);
+        // CORRIGIDO P0 (IDOR): verifica ownership do lote ANTES de excluir daily_snapshots e withdrawals!
+        const { data: ownedLot, error: ownErr } = await supabaseAdmin
+            .from('investment_lots')
+            .select('id')
+            .eq('id', id)
+            .or(buildUserScopeOr(auth.user.id))
+            .maybeSingle();
 
-        const { error } = await supabaseAdmin
+        if (ownErr) throw ownErr;
+        if (!ownedLot) {
+            return NextResponse.json({ error: 'Lote não encontrado ou sem permissão.' }, { status: 404 });
+        }
+
+        const { error: snapErr } = await supabaseAdmin.from('daily_snapshots').delete().eq('lot_id', id);
+        if (snapErr) throw snapErr;
+
+        const { error: withErr } = await supabaseAdmin.from('withdrawals').delete().eq('lot_id', id);
+        if (withErr) throw withErr;
+
+        const { error: delErr } = await supabaseAdmin
             .from('investment_lots')
             .delete()
             .eq('id', id)
             .or(buildUserScopeOr(auth.user.id));
 
-        if (error) throw error;
+        if (delErr) throw delErr;
         return NextResponse.json({ success: true });
     } catch (err) {
         console.error('Error in DELETE /api/capital/lots:', err);

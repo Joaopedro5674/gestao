@@ -24,13 +24,13 @@ export async function GET(request: Request) {
         const { error: pingErr } = await supabaseAdmin.from('imoveis').select('id').limit(1);
         if (pingErr) throw pingErr;
 
-        // 2. Sincronizar CDI oficial do BCB na tabela daily_rates (colunas canônicas)
-        const cdiInfo = await resolveCurrentCdi();
+        // 2. Sincronizar CDI oficial do BCB (1 única chamada compartilhada com evaluateCapitalPortfolio!)
+        const cdiInfo = await resolveCurrentCdi(true);
         cdiRateUsed = cdiInfo.rate;
 
         if (cdiInfo.source === 'BCB_SGS_12') {
             const dailyFactor = IndexerEngine.calculateDailyFactor(cdiInfo.rate, 100, 'BUSINESS_252');
-            await supabaseAdmin
+            const { error: rateErr } = await supabaseAdmin
                 .from('daily_rates')
                 .upsert(
                     {
@@ -41,43 +41,61 @@ export async function GET(request: Request) {
                     },
                     { onConflict: 'reference_date,indexer_code' }
                 );
+            if (rateErr) console.warn('daily_rates upsert warning:', rateErr.message);
         }
 
-        // 3. Garantir mensalidades do mês atual em imoveis_pagamentos (server-side, idempotente)
-        const { data: activeProperties } = await supabaseAdmin
+        // 3. Garantir mensalidades do mês atual em imoveis_pagamentos (respeita userId quando disparado por usuário + data_inicio_contrato)
+        let propsQuery = supabaseAdmin
             .from('imoveis')
-            .select('id, user_id')
+            .select('id, user_id, data_inicio_contrato')
             .eq('ativo', true);
 
+        if (auth.authorizedBy === 'user' && auth.userId) {
+            propsQuery = propsQuery.eq('user_id', auth.userId);
+        }
+
+        const { data: activeProperties } = await propsQuery;
+
         if (activeProperties && activeProperties.length > 0) {
-            const { data: existingPayments } = await supabaseAdmin
-                .from('imoveis_pagamentos')
-                .select('imovel_id')
-                .eq('mes_referencia', currentYm);
+            const eligibleProps = activeProperties.filter((p) => {
+                if (!p.user_id) return false;
+                if (p.data_inicio_contrato && String(p.data_inicio_contrato).slice(0, 7) > currentYm) return false;
+                return true;
+            });
 
-            const existingSet = new Set((existingPayments || []).map((p) => p.imovel_id));
-            const toInsert = activeProperties
-                .filter((p) => p.user_id && !existingSet.has(p.id))
-                .map((p) => ({
-                    imovel_id: p.id,
-                    user_id: p.user_id,
-                    mes_referencia: currentYm,
-                    status: 'pendente',
-                    valor: 0,
-                }));
-
-            if (toInsert.length > 0) {
-                const { error: rentInsErr } = await supabaseAdmin
+            if (eligibleProps.length > 0) {
+                const propIds = eligibleProps.map((p) => p.id);
+                const { data: existingPayments } = await supabaseAdmin
                     .from('imoveis_pagamentos')
-                    .insert(toInsert);
-                if (!rentInsErr) rentalsGenerated = toInsert.length;
+                    .select('imovel_id')
+                    .in('imovel_id', propIds)
+                    .eq('mes_referencia', currentYm);
+
+                const existingSet = new Set((existingPayments || []).map((p) => p.imovel_id));
+                const toInsert = eligibleProps
+                    .filter((p) => !existingSet.has(p.id))
+                    .map((p) => ({
+                        imovel_id: p.id,
+                        user_id: p.user_id,
+                        mes_referencia: currentYm,
+                        status: 'pendente',
+                        valor: 0,
+                    }));
+
+                if (toInsert.length > 0) {
+                    const { error: rentInsErr } = await supabaseAdmin
+                        .from('imoveis_pagamentos')
+                        .upsert(toInsert, { onConflict: 'imovel_id,mes_referencia', ignoreDuplicates: true });
+                    if (!rentInsErr) rentalsGenerated = toInsert.length;
+                }
             }
         }
 
-        // 4. Gravar snapshots diários de Capital em batch upsert
+        // 4. Gravar snapshots diários de Capital em batch upsert (reutilizando cdiInfo, sem dupla chamada BCB)
         const ctx = await evaluateCapitalPortfolio({
-            userId: auth.userId || null,
+            userId: auth.authorizedBy === 'user' ? (auth.userId || null) : null,
             targetDate: todayStr,
+            preloadedCdi: cdiInfo,
         });
 
         if (ctx.summary.lots.length > 0) {
@@ -99,10 +117,14 @@ export async function GET(request: Request) {
                 .from('daily_snapshots')
                 .upsert(snapshotRows, { onConflict: 'lot_id,snapshot_date' });
 
-            if (!snapErr) snapshotsUpserted = snapshotRows.length;
+            if (snapErr) {
+                console.warn('daily_snapshots upsert warning:', snapErr.message);
+            } else {
+                snapshotsUpserted = snapshotRows.length;
+            }
         }
 
-        // 5. Registrar cron_log (com fallback compatível caso schema antigo não tenha type/message)
+        // 5. Registrar cron_log
         const logPayload = {
             executed_at: new Date().toISOString(),
             status: 'ok',
@@ -121,24 +143,30 @@ export async function GET(request: Request) {
         }
 
         return NextResponse.json({
-            ok: true,
-            date: todayStr,
-            cdi: cdiRateUsed,
+            status: 'ok',
+            timestamp: new Date().toISOString(),
+            date_brt: todayStr,
+            trigger: triggerType,
+            authorized_by: auth.authorizedBy,
+            cdi_rate: cdiRateUsed,
+            cdi_source: cdiInfo.source,
             snapshots_upserted: snapshotsUpserted,
             rentals_generated: rentalsGenerated,
-            trigger: triggerType,
         });
     } catch (err) {
-        console.error('Error in /api/cron/keep-alive:', err);
-        try {
-            await supabaseAdmin.from('cron_logs').insert({
+        console.error('Error in GET /api/cron/keep-alive:', err);
+        await supabaseAdmin
+            .from('cron_logs')
+            .insert({
                 executed_at: new Date().toISOString(),
                 status: 'error',
                 source: triggerType,
-            });
-        } catch {
-            // ignore secondary log error
-        }
-        return NextResponse.json({ ok: false, error: 'Falha na rotina de manutenção.' }, { status: 500 });
+            })
+            .then(() => undefined, () => undefined);
+
+        return NextResponse.json(
+            { status: 'error', error: 'Falha na rotina de manutenção diária.' },
+            { status: 500 }
+        );
     }
 }

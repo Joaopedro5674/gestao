@@ -1,12 +1,12 @@
 {
     "name": "Gestão Patrimonial",
-    "short_name": "Patrimônio",
-    "description": "Controle integrado de Imóveis, Empréstimos e Capital",
+    "short_name": "Gestão",
+    "description": "Painel integrado de imóveis, empréstimos e capital em renda fixa.",
     "start_url": "/",
-    "scope": "/",
     "display": "standalone",
     "background_color": "#090B10",
     "theme_color": "#090B10",
+    "orientation": "portrait-primary",
     "icons": [
         {
             "src": "/icons/icon-192.png",
@@ -19,12 +19,28 @@
             "sizes": "512x512",
             "type": "image/png",
             "purpose": "any"
+        }
+    ],
+    "shortcuts": [
+        {
+            "name": "Imóveis",
+            "url": "/properties",
+            "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
         },
         {
-            "src": "/icons/icon-512.png",
-            "sizes": "512x512",
-            "type": "image/png",
-            "purpose": "maskable"
+            "name": "Empréstimos",
+            "url": "/loans",
+            "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+        },
+        {
+            "name": "Capital CDI",
+            "url": "/capital",
+            "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+        },
+        {
+            "name": "Planilha",
+            "url": "/spreadsheet",
+            "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
         }
     ]
 }

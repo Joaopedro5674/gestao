@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
     Plus,
     Trash2,
@@ -11,14 +12,21 @@ import {
     CheckCircle2,
     AlertTriangle,
     RotateCcw,
+    Zap,
+    Target,
+    ChevronDown,
+    ChevronUp,
+    ExternalLink,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "./ToastProvider";
 import Modal from "./ui/Modal";
-import { addDaysYmd, formatDateBR, getTodayBRT } from "@/utils/dateBrt";
+import { addDaysYmd, formatDateBR, getTodayBRT, isValidYmd } from "@/utils/dateBrt";
 import {
     formatBRL,
     formatCurrencyInput,
+    formatNumberToInput,
+    formatPhoneBR,
     parseCurrencyInput,
     roundMoney,
 } from "@/utils/formatters";
@@ -26,26 +34,32 @@ import {
     calcularCronogramaCartao,
     calcularFinanceiroCartao,
     calcularFinanceiroComum,
+    calcularTirMensalCartao,
     gerarCronogramaParcelas,
+    getNisPayDay,
 } from "@/utils/loanEngine";
 
-const STORAGE_KEY = "gestao_simulador_v3";
+const STORAGE_KEY = "gestao_simulador_v4";
 
 interface SimulationItem {
     id: string;
     tipo: "comum" | "cartao";
     clienteNome: string;
+    telefone: string;
     valorRaw: string;
     taxaMensal: string;
     dataInicio: string;
     dataFim: string;
     cobrancaMensal: boolean;
+    jurosAntecipados: boolean;
     retiradaRaw: string;
     qtdMeses: number;
     finalNis: number;
     cartaoSenha: string;
     numeroCheque: string;
     observacoes: string;
+    showExtras: boolean;
+    targetProfitRaw: string;
     salvo: boolean;
 }
 
@@ -55,17 +69,21 @@ function createDefaultSimulation(tipo: "comum" | "cartao" = "comum"): Simulation
         id: `sim-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         tipo,
         clienteNome: "",
-        valorRaw: tipo === "cartao" ? "2.000,00" : "1.000,00",
-        taxaMensal: "10",
+        telefone: "",
+        valorRaw: tipo === "cartao" ? "2.000,00" : "10.000,00",
+        taxaMensal: "2",
         dataInicio: today,
         dataFim: addDaysYmd(today, 30),
         cobrancaMensal: tipo === "cartao",
-        retiradaRaw: "450,00", // 6 x 450 = 2.700 -> +700 lucro (default lucrativo!)
+        jurosAntecipados: false,
+        retiradaRaw: "450,00",
         qtdMeses: 6,
         finalNis: 1,
         cartaoSenha: "",
         numeroCheque: "",
         observacoes: "",
+        showExtras: false,
+        targetProfitRaw: "",
         salvo: false,
     };
 }
@@ -75,15 +93,13 @@ interface LoanCalculatorModalProps {
     onClose: () => void;
 }
 
-/**
- * Shell leve: quando isOpen = false, não executa NENHUM cálculo nem acessa sessionStorage!
- */
 export default function LoanCalculatorModal({ isOpen, onClose }: LoanCalculatorModalProps) {
     if (!isOpen) return null;
     return <LoanCalculatorContent onClose={onClose} />;
 }
 
 function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
+    const router = useRouter();
     const { nisCalendar, adicionarEmprestimo } = useApp();
     const { showToast } = useToast();
 
@@ -92,7 +108,12 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
             const raw = sessionStorage.getItem(STORAGE_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    return parsed.map((item) => ({
+                        ...createDefaultSimulation(item.tipo === "cartao" ? "cartao" : "comum"),
+                        ...item,
+                    }));
+                }
             }
         } catch {
             // ignore
@@ -103,22 +124,34 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
     const [savingId, setSavingId] = useState<string | null>(null);
     const [savingAll, setSavingAll] = useState(false);
     const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const latestSimsRef = useRef(sims);
 
-    // Debounce na gravação do sessionStorage (evita JSON.stringify síncrono a cada tecla)
+    useEffect(() => {
+        latestSimsRef.current = sims;
+    }, [sims]);
+
+    const flushStorage = () => {
+        try {
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify(latestSimsRef.current));
+        } catch {
+            // ignore
+        }
+    };
+
     useEffect(() => {
         if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = setTimeout(() => {
-            try {
-                sessionStorage.setItem(STORAGE_KEY, JSON.stringify(sims));
-            } catch {
-                // ignore
-            }
-        }, 300);
+        persistTimerRef.current = setTimeout(flushStorage, 300);
 
         return () => {
             if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+            flushStorage();
         };
     }, [sims]);
+
+    const handleClose = () => {
+        flushStorage();
+        onClose();
+    };
 
     const updateSim = (id: string, patch: Partial<SimulationItem>) => {
         setSims((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch, salvo: false } : s)));
@@ -133,55 +166,96 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
     };
 
     const resetAll = () => {
-        setSims([createDefaultSimulation("comum")]);
+        const fresh = [createDefaultSimulation("comum")];
+        setSims(fresh);
+        try {
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+        } catch {
+            // ignore
+        }
     };
 
-    // Cálculo único memoizado usando loanEngine.ts (zero recálculo duplicado!)
+    // Modo reverso: dado um lucro desejado em R$, calcula taxa mensal (Comum) ou retirada mensal (Cartão)
+    const applyTargetProfit = (sim: SimulationItem, days: number) => {
+        const principal = parseCurrencyInput(sim.valorRaw);
+        const targetProfit = parseCurrencyInput(sim.targetProfitRaw);
+        if (principal <= 0 || targetProfit <= 0) {
+            showToast("Informe o valor emprestado e o lucro desejado para calcular.", "warning");
+            return;
+        }
+        if (sim.tipo === "cartao") {
+            const safeMonths = Math.max(1, Math.min(60, sim.qtdMeses));
+            const neededWithdrawal = roundMoney((principal + targetProfit) / safeMonths);
+            updateSim(sim.id, { retiradaRaw: formatNumberToInput(neededWithdrawal) });
+            showToast(`Retirada ajustada para ${formatBRL(neededWithdrawal)}/mês`, "success");
+        } else {
+            const safeDays = Math.max(1, days);
+            const neededMonthlyRate = roundMoney(((targetProfit / principal) * (30 / safeDays)) * 100);
+            updateSim(sim.id, { taxaMensal: String(neededMonthlyRate) });
+            showToast(`Taxa ajustada para ${neededMonthlyRate.toFixed(2).replace(".", ",")}% a.m.`, "success");
+        }
+    };
+
     const computed = useMemo(() => {
         return sims.map((sim) => {
             const principal = parseCurrencyInput(sim.valorRaw);
+            const validStart = isValidYmd(sim.dataInicio);
+
             if (sim.tipo === "cartao") {
                 const retirada = parseCurrencyInput(sim.retiradaRaw);
-                const fin = calcularFinanceiroCartao(principal, retirada, sim.qtdMeses);
-                const cron = calcularCronogramaCartao(sim.dataInicio, sim.finalNis, sim.qtdMeses, retirada, nisCalendar);
+                const safeMonths = Math.max(1, Math.min(60, Math.floor(Number(sim.qtdMeses) || 1)));
+                const fin = calcularFinanceiroCartao(principal, retirada, safeMonths);
+                const cron = calcularCronogramaCartao(sim.dataInicio, sim.finalNis, safeMonths, retirada, nisCalendar);
+                const tirMensal = calcularTirMensalCartao(principal, retirada, safeMonths);
                 return {
                     sim,
                     principal,
                     totalReceive: fin.total,
+                    valorLiquidoEntregue: principal,
                     profit: fin.profit,
                     rateMonthly: fin.monthlyEquivalentRate,
+                    tirMensal,
                     days: cron.dias,
                     dataFim: cron.dataFim,
                     isLoss: fin.isLoss,
-                    valid: principal > 0 && retirada > 0 && sim.qtdMeses >= 1,
+                    isAntecipado: false,
+                    valid: principal > 0 && retirada > 0 && safeMonths >= 1 && cron.isValidDates,
                     installments: cron.installments,
                 };
             }
 
             const rate = Math.max(0, parseFloat(sim.taxaMensal.replace(",", ".")) || 0);
-            const fin = calcularFinanceiroComum(principal, rate, sim.dataInicio, sim.dataFim);
-            const installments = sim.cobrancaMensal && fin.isValidDates
-                ? gerarCronogramaParcelas({
-                    tipo: "comum",
-                    cobrancaMensal: true,
-                    valorEmprestado: principal,
-                    jurosMensal: rate,
-                    dataInicio: sim.dataInicio,
-                    dataFim: sim.dataFim,
-                    nisCalendar,
-                })
-                : [];
+            const effectiveAntecipado = Boolean(sim.jurosAntecipados && !sim.cobrancaMensal);
+            const fin = calcularFinanceiroComum(principal, rate, sim.dataInicio, sim.dataFim, {
+                jurosAntecipados: effectiveAntecipado,
+            });
+            const installments =
+                sim.cobrancaMensal && !effectiveAntecipado && fin.isValidDates
+                    ? gerarCronogramaParcelas({
+                          tipo: "comum",
+                          cobrancaMensal: true,
+                          jurosAntecipados: false,
+                          valorEmprestado: principal,
+                          jurosMensal: rate,
+                          dataInicio: sim.dataInicio,
+                          dataFim: sim.dataFim,
+                          nisCalendar,
+                      })
+                    : [];
 
             return {
                 sim,
                 principal,
                 totalReceive: fin.totalReceive,
+                valorLiquidoEntregue: fin.valorLiquidoEntregue,
                 profit: fin.totalInterest,
                 rateMonthly: rate,
+                tirMensal: rate,
                 days: fin.days,
                 dataFim: sim.dataFim,
-                isLoss: false,
-                valid: principal > 0 && fin.isValidDates,
+                isLoss: effectiveAntecipado && fin.totalInterest >= principal && principal > 0,
+                isAntecipado: effectiveAntecipado,
+                valid: validStart && principal > 0 && fin.isValidDates && !(effectiveAntecipado && fin.totalInterest >= principal),
                 installments,
             };
         });
@@ -212,19 +286,21 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
         try {
             await adicionarEmprestimo({
                 cliente_nome: nome,
-                valor_emprestado: item.principal,
-                juros_mensal: item.rateMonthly,
-                dias_contratados: item.days,
-                juros_total_contratado: Math.max(0, item.profit),
+                telefone: item.sim.telefone.trim() || null,
+                valor_emprestado: roundMoney(item.principal),
+                juros_mensal: roundMoney(item.rateMonthly),
+                dias_contratados: Math.max(1, item.days),
+                juros_total_contratado: roundMoney(Math.max(0, item.profit)),
                 data_inicio: item.sim.dataInicio,
                 data_fim: item.dataFim,
                 status: "ativo",
                 tipo: item.sim.tipo,
-                cobranca_mensal: item.sim.tipo === "cartao" ? true : item.sim.cobrancaMensal,
-                cartao_senha: item.sim.tipo === "cartao" ? item.sim.cartaoSenha || null : null,
+                cobranca_mensal: item.sim.tipo === "cartao" ? true : Boolean(item.sim.cobrancaMensal && !item.isAntecipado),
+                juros_antecipados: item.isAntecipado,
+                cartao_senha: item.sim.tipo === "cartao" ? item.sim.cartaoSenha.trim() || null : null,
                 cartao_valor_retirada: item.sim.tipo === "cartao" ? parseCurrencyInput(item.sim.retiradaRaw) : null,
                 cartao_final_nis: item.sim.tipo === "cartao" ? item.sim.finalNis : null,
-                cartao_quantidade_meses: item.sim.tipo === "cartao" ? item.sim.qtdMeses : null,
+                cartao_quantidade_meses: item.sim.tipo === "cartao" ? Math.max(1, Math.min(60, item.sim.qtdMeses)) : null,
                 numero_cheque: item.sim.numeroCheque.trim() || null,
                 observacoes: item.sim.observacoes.trim() || null,
             });
@@ -232,6 +308,31 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
         } finally {
             setSavingId(null);
         }
+    };
+
+    const openInForm = (item: (typeof computed)[number]) => {
+        const sp = new URLSearchParams();
+        sp.set("prefill", "1");
+        sp.set("type", item.sim.tipo);
+        if (item.sim.clienteNome.trim()) sp.set("cliente", item.sim.clienteNome.trim());
+        if (item.sim.valorRaw) sp.set("valor", item.sim.valorRaw);
+        if (item.sim.dataInicio) sp.set("inicio", item.sim.dataInicio);
+        if (item.sim.tipo === "cartao") {
+            if (item.sim.retiradaRaw) sp.set("retirada", item.sim.retiradaRaw);
+            sp.set("meses", String(Math.max(1, Math.min(60, item.sim.qtdMeses))));
+            sp.set("nis", String(item.sim.finalNis));
+        } else {
+            sp.set("taxa", item.sim.taxaMensal);
+            if (item.sim.dataFim) sp.set("fim", item.sim.dataFim);
+            if (item.sim.cobrancaMensal && !item.isAntecipado) sp.set("mensal", "1");
+            if (item.isAntecipado) sp.set("antecipado", "1");
+        }
+        if (item.sim.telefone.trim()) sp.set("tel", item.sim.telefone.trim());
+        if (item.sim.numeroCheque.trim()) sp.set("cheque", item.sim.numeroCheque.trim());
+        if (item.sim.observacoes.trim()) sp.set("obs", item.sim.observacoes.trim());
+
+        handleClose();
+        router.push(`/loans/new?${sp.toString()}`);
     };
 
     const saveAll = async () => {
@@ -255,12 +356,21 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
             .filter((c) => c.valid)
             .map((c, idx) => {
                 const title = c.sim.clienteNome.trim() || `Simulação #${idx + 1}`;
-                const mod = c.sim.tipo === "cartao" ? `Cartão (${c.sim.qtdMeses}m NIS ${c.sim.finalNis})` : `Comum (${c.rateMonthly}% a.m.)`;
+                const mod =
+                    c.sim.tipo === "cartao"
+                        ? `Cartão (${c.sim.qtdMeses}m NIS ${c.sim.finalNis})`
+                        : c.isAntecipado
+                            ? `Juros Antecipados (${c.rateMonthly}% a.m.)`
+                            : c.sim.cobrancaMensal
+                                ? `Juros Mensais (${c.rateMonthly}% a.m.)`
+                                : `Pagamento Único (${c.rateMonthly}% a.m.)`;
                 return [
                     `*${title}* (${mod})`,
-                    `• Valor: ${formatBRL(c.principal)}`,
+                    c.isAntecipado
+                        ? `• Face: ${formatBRL(c.principal)} | Entregue Líq.: ${formatBRL(c.valorLiquidoEntregue)} | Juros Retidos: ${formatBRL(c.profit)}`
+                        : `• Valor: ${formatBRL(c.principal)}`,
                     `• Período: ${formatDateBR(c.sim.dataInicio)} a ${formatDateBR(c.dataFim)} (${c.days}d)`,
-                    `• Total: *${formatBRL(c.totalReceive)}* (Juros: ${formatBRL(c.profit)})`,
+                    `• Total no Vencimento: *${formatBRL(c.totalReceive)}* (Lucro: ${formatBRL(c.profit)})`,
                 ].join("\n");
             });
 
@@ -272,9 +382,9 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
     return (
         <Modal
             isOpen
-            onClose={onClose}
+            onClose={handleClose}
             title="Simulador de Empréstimos"
-            subtitle="Compare cenários em tempo real com o mesmo motor financeiro dos contratos."
+            subtitle="Compare cenários em tempo real com juros diários, antecipados, modo reverso e TIR real."
             size="xl"
             footer={
                 <>
@@ -289,7 +399,7 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                             <Save size={14} /> {savingAll ? "Salvando..." : "Salvar Todas"}
                         </button>
                     )}
-                    <button type="button" onClick={onClose} className="btn btn-primary btn-sm">
+                    <button type="button" onClick={handleClose} className="btn btn-primary btn-sm">
                         Fechar
                     </button>
                 </>
@@ -308,9 +418,11 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                     </div>
 
                     {consolidated.count > 1 && (
-                        <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", fontSize: "0.8rem" }}>
+                        <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap", fontSize: "0.8rem" }}>
                             <span className="badge badge-neutral mono">Total Emp.: {formatBRL(consolidated.principal)}</span>
-                            <span className="badge badge-success mono">Lucro Total: {formatBRL(consolidated.profit, { showSign: true })}</span>
+                            <span className={`badge mono ${consolidated.profit < 0 ? "badge-danger" : "badge-success"}`}>
+                                Lucro Total: {formatBRL(consolidated.profit, { showSign: true })}
+                            </span>
                             <span className="badge badge-accent mono">Retorno: {formatBRL(consolidated.total)}</span>
                         </div>
                     )}
@@ -338,7 +450,13 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                 <div className="tabs-bar" style={{ padding: "0.2rem" }}>
                                     <button
                                         type="button"
-                                        onClick={() => updateSim(sim.id, { tipo: "comum" })}
+                                        onClick={() =>
+                                            updateSim(sim.id, {
+                                                tipo: "comum",
+                                                cobrancaMensal: false,
+                                                jurosAntecipados: false,
+                                            })
+                                        }
                                         className={`tab-btn ${sim.tipo === "comum" ? "tab-btn-active" : ""}`}
                                         style={{ padding: "0.35rem 0.7rem", fontSize: "0.78rem" }}
                                     >
@@ -346,7 +464,13 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => updateSim(sim.id, { tipo: "cartao", cobrancaMensal: true })}
+                                        onClick={() =>
+                                            updateSim(sim.id, {
+                                                tipo: "cartao",
+                                                cobrancaMensal: true,
+                                                jurosAntecipados: false,
+                                            })
+                                        }
                                         className={`tab-btn ${sim.tipo === "cartao" ? "tab-btn-active" : ""}`}
                                         style={{ padding: "0.35rem 0.7rem", fontSize: "0.78rem" }}
                                     >
@@ -354,13 +478,22 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                     </button>
                                 </div>
 
-                                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
                                     {sim.salvo && (
                                         <span className="badge badge-success">
                                             <CheckCircle2 size={12} /> Salvo
                                         </span>
                                     )}
                                     <span className="badge badge-neutral mono">#{idx + 1}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => openInForm(item)}
+                                        className="btn btn-ghost btn-sm"
+                                        title="Abrir esta simulação no formulário completo"
+                                        style={{ padding: "0.3rem 0.55rem", fontSize: "0.75rem" }}
+                                    >
+                                        <ExternalLink size={13} /> Formulário
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={() => removeSim(sim.id)}
@@ -418,13 +551,17 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                         />
                                     </div>
                                     <div className="form-group" style={{ marginBottom: 0 }}>
-                                        <label className="label">Meses</label>
+                                        <label className="label">Meses (1–60)</label>
                                         <input
                                             type="number"
                                             min={1}
                                             max={60}
                                             value={sim.qtdMeses}
-                                            onChange={(e) => updateSim(sim.id, { qtdMeses: Math.max(1, Number(e.target.value) || 1) })}
+                                            onChange={(e) =>
+                                                updateSim(sim.id, {
+                                                    qtdMeses: Math.max(1, Math.min(60, Math.floor(Number(e.target.value) || 1))),
+                                                })
+                                            }
                                             className="input mono"
                                         />
                                     </div>
@@ -437,43 +574,134 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                         >
                                             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => (
                                                 <option key={n} value={n}>
-                                                    Final {n} (Dia {nisCalendar[n] ?? 20})
+                                                    Final {n} (Dia {getNisPayDay(n, nisCalendar)})
                                                 </option>
                                             ))}
                                         </select>
                                     </div>
                                 </div>
                             ) : (
-                                <div className="grid-3">
-                                    <div className="form-group" style={{ marginBottom: 0 }}>
-                                        <label className="label">Taxa (% a.m.)</label>
-                                        <input
-                                            type="number"
-                                            step="0.01"
-                                            min="0"
-                                            value={sim.taxaMensal}
-                                            onChange={(e) => updateSim(sim.id, { taxaMensal: e.target.value })}
-                                            className="input mono"
-                                        />
+                                <>
+                                    <div className="grid-2">
+                                        <div className="form-group" style={{ marginBottom: 0 }}>
+                                            <label className="label">Taxa (% a.m. pró-rata dia)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                value={sim.taxaMensal}
+                                                onChange={(e) => updateSim(sim.id, { taxaMensal: e.target.value })}
+                                                className="input mono"
+                                            />
+                                        </div>
+                                        <div className="form-group" style={{ marginBottom: 0 }}>
+                                            <label className="label">Vencimento</label>
+                                            <input
+                                                type="date"
+                                                value={sim.dataFim}
+                                                onChange={(e) => updateSim(sim.id, { dataFim: e.target.value })}
+                                                className="input mono"
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="form-group" style={{ marginBottom: 0 }}>
-                                        <label className="label">Vencimento</label>
-                                        <input
-                                            type="date"
-                                            value={sim.dataFim}
-                                            onChange={(e) => updateSim(sim.id, { dataFim: e.target.value })}
-                                            className="input mono"
-                                        />
-                                    </div>
-                                    <div style={{ display: "flex", alignItems: "flex-end", paddingBottom: "0.4rem" }}>
-                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", fontSize: "0.82rem", cursor: "pointer" }}>
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.82rem" }}>
+                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={sim.jurosAntecipados}
+                                                onChange={(e) =>
+                                                    updateSim(sim.id, {
+                                                        jurosAntecipados: e.target.checked,
+                                                        cobrancaMensal: e.target.checked ? false : sim.cobrancaMensal,
+                                                    })
+                                                }
+                                            />
+                                            <Zap size={13} style={{ color: "var(--warning)" }} />
+                                            Juros Antecipados (descontar na hora)
+                                        </label>
+                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
                                             <input
                                                 type="checkbox"
                                                 checked={sim.cobrancaMensal}
-                                                onChange={(e) => updateSim(sim.id, { cobrancaMensal: e.target.checked })}
+                                                onChange={(e) =>
+                                                    updateSim(sim.id, {
+                                                        cobrancaMensal: e.target.checked,
+                                                        jurosAntecipados: e.target.checked ? false : sim.jurosAntecipados,
+                                                    })
+                                                }
                                             />
                                             Cobrança Mensal (Modelo 2)
                                         </label>
+                                    </div>
+                                </>
+                            )}
+
+                            {/* Modo Reverso + Detalhes Opcionais */}
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.65rem" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                                    <Target size={14} style={{ color: "var(--accent)" }} />
+                                    <span style={{ fontSize: "0.76rem", color: "var(--text-secondary)" }}>Quero lucrar (R$):</span>
+                                    <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="Ex: 500,00"
+                                        value={sim.targetProfitRaw}
+                                        onChange={(e) => updateSim(sim.id, { targetProfitRaw: formatCurrencyInput(e.target.value) })}
+                                        className="input mono"
+                                        style={{ width: 120, padding: "0.3rem 0.55rem", fontSize: "0.8rem" }}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => applyTargetProfit(sim, item.days)}
+                                        className="btn btn-secondary btn-sm"
+                                        style={{ padding: "0.3rem 0.65rem", fontSize: "0.76rem" }}
+                                    >
+                                        Calcular {sim.tipo === "cartao" ? "Retirada" : "Taxa"}
+                                    </button>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => updateSim(sim.id, { showExtras: !sim.showExtras })}
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ fontSize: "0.76rem" }}
+                                >
+                                    {sim.showExtras ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                    {sim.showExtras ? "Ocultar extras" : "Telefone / Cheque / Obs"}
+                                </button>
+                            </div>
+
+                            {sim.showExtras && (
+                                <div className="grid-3">
+                                    <div className="form-group" style={{ marginBottom: 0 }}>
+                                        <label className="label">Telefone</label>
+                                        <input
+                                            type="tel"
+                                            placeholder="(11) 99999-9999"
+                                            value={sim.telefone}
+                                            onChange={(e) => updateSim(sim.id, { telefone: formatPhoneBR(e.target.value) })}
+                                            className="input mono"
+                                        />
+                                    </div>
+                                    <div className="form-group" style={{ marginBottom: 0 }}>
+                                        <label className="label">Cheque</label>
+                                        <input
+                                            type="text"
+                                            placeholder="Opcional"
+                                            value={sim.numeroCheque}
+                                            onChange={(e) => updateSim(sim.id, { numeroCheque: e.target.value })}
+                                            className="input mono"
+                                        />
+                                    </div>
+                                    <div className="form-group" style={{ marginBottom: 0 }}>
+                                        <label className="label">Observações</label>
+                                        <input
+                                            type="text"
+                                            placeholder="Garantia, detalhe..."
+                                            value={sim.observacoes}
+                                            onChange={(e) => updateSim(sim.id, { observacoes: e.target.value })}
+                                            className="input"
+                                        />
                                     </div>
                                 </div>
                             )}
@@ -492,7 +720,9 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                     }}
                                 >
                                     <AlertTriangle size={15} />
-                                    Retorno total ({formatBRL(item.totalReceive)}) está abaixo do valor emprestado!
+                                    {sim.tipo === "cartao"
+                                        ? `Retorno total (${formatBRL(item.totalReceive)}) está abaixo do valor emprestado!`
+                                        : `Juros antecipados (${formatBRL(item.profit)}) igualam ou superam o valor contratado!`}
                                 </div>
                             )}
 
@@ -507,23 +737,34 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                     gap: "0.85rem",
                                 }}
                             >
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "1.15rem" }}>
+                                    {item.isAntecipado && (
+                                        <div>
+                                            <div className="kpi-label">Entregue Líquido</div>
+                                            <div className="mono text-info" style={{ fontWeight: 800, fontSize: "1.02rem" }}>
+                                                {formatBRL(item.valorLiquidoEntregue)}
+                                            </div>
+                                        </div>
+                                    )}
                                     <div>
-                                        <div className="kpi-label">Total a Receber</div>
-                                        <div className="mono" style={{ fontWeight: 800, fontSize: "1.05rem" }}>
+                                        <div className="kpi-label">{item.isAntecipado ? "Devolver no Fim" : "Total a Receber"}</div>
+                                        <div className="mono" style={{ fontWeight: 800, fontSize: "1.02rem" }}>
                                             {formatBRL(item.totalReceive)}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="kpi-label">Lucro</div>
-                                        <div className={`mono ${item.profit < 0 ? "text-danger" : "text-success"}`} style={{ fontWeight: 800, fontSize: "1.05rem" }}>
+                                        <div className="kpi-label">{item.isAntecipado ? "Lucro Retido" : "Lucro"}</div>
+                                        <div className={`mono ${item.profit < 0 ? "text-danger" : "text-success"}`} style={{ fontWeight: 800, fontSize: "1.02rem" }}>
                                             {formatBRL(item.profit, { showSign: true })}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="kpi-label">Prazo / Taxa</div>
-                                        <div className="mono text-secondary" style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                                            {item.days}d · {item.rateMonthly.toFixed(2).replace(".", ",")}% a.m.
+                                        <div className="kpi-label">{sim.tipo === "cartao" ? "TIR Real / Prazo" : "Prazo / Taxa"}</div>
+                                        <div className="mono text-secondary" style={{ fontWeight: 600, fontSize: "0.88rem" }}>
+                                            {item.days}d ·{" "}
+                                            {sim.tipo === "cartao"
+                                                ? `${item.tirMensal.toFixed(2).replace(".", ",")}% TIR (${item.rateMonthly.toFixed(2).replace(".", ",")}% lin.)`
+                                                : `${item.rateMonthly.toFixed(2).replace(".", ",")}% a.m.`}
                                         </div>
                                     </div>
                                 </div>

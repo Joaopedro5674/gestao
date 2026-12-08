@@ -3,10 +3,11 @@
 import React, { useEffect, useState } from "react";
 import { Receipt } from "lucide-react";
 import Modal from "./ui/Modal";
-import { formatCurrencyInput, parseCurrencyInput } from "@/utils/formatters";
+import { formatCurrencyInput, formatNumberToInput, parseCurrencyInput } from "@/utils/formatters";
 import { getNowBRT } from "@/utils/dateBrt";
+import type { ImovelGasto } from "@/types";
 
-const EXPENSE_CATEGORIES = ["Manutenção", "IPTU", "Condomínio", "Reforma", "Água / Luz", "Outros"];
+const EXPENSE_CATEGORIES = ["Manutenção", "IPTU", "Condomínio", "Reforma", "Água/Luz", "Outros"];
 
 interface ExpenseModalProps {
     isOpen: boolean;
@@ -19,6 +20,7 @@ interface ExpenseModalProps {
     }) => Promise<void>;
     defaultMonthYm?: string; // YYYY-MM
     propertyName?: string;
+    initialExpense?: ImovelGasto | null;
 }
 
 export default function ExpenseModal({
@@ -27,6 +29,7 @@ export default function ExpenseModal({
     onSave,
     defaultMonthYm,
     propertyName,
+    initialExpense,
 }: ExpenseModalProps) {
     const fallbackYm = defaultMonthYm || getNowBRT().yearMonth;
     const [descricao, setDescricao] = useState("");
@@ -36,15 +39,24 @@ export default function ExpenseModal({
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    const isEdit = Boolean(initialExpense);
+
     useEffect(() => {
-        if (isOpen) {
+        if (!isOpen) return;
+        if (initialExpense) {
+            setDescricao(initialExpense.descricao || "");
+            setValorRaw(formatNumberToInput(initialExpense.valor));
+            const rawCat = initialExpense.categoria || "Manutenção";
+            setCategoria(EXPENSE_CATEGORIES.includes(rawCat) ? rawCat : "Manutenção");
+            setMesYm(initialExpense.mes_ref ? initialExpense.mes_ref.slice(0, 7) : fallbackYm);
+        } else {
             setDescricao("");
             setValorRaw("");
             setCategoria("Manutenção");
             setMesYm(defaultMonthYm || getNowBRT().yearMonth);
-            setError(null);
         }
-    }, [isOpen, defaultMonthYm]);
+        setError(null);
+    }, [isOpen, initialExpense, defaultMonthYm, fallbackYm]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -57,6 +69,10 @@ export default function ExpenseModal({
         }
         if (parsedValue <= 0) {
             setError("Informe um valor maior que zero.");
+            return;
+        }
+        if (!/^\d{4}-\d{2}$/.test(mesYm.slice(0, 7))) {
+            setError("Selecione uma competência válida (mês/ano).");
             return;
         }
 
@@ -80,7 +96,7 @@ export default function ExpenseModal({
         <Modal
             isOpen={isOpen}
             onClose={onClose}
-            title="Registrar Gasto do Imóvel"
+            title={isEdit ? "Editar Gasto do Imóvel" : "Registrar Gasto do Imóvel"}
             subtitle={propertyName ? `Lançamento vinculado a ${propertyName}` : "Despesa descontada do lucro líquido do mês"}
             size="sm"
             disableBackdropClose={submitting}
@@ -91,7 +107,7 @@ export default function ExpenseModal({
                     </button>
                     <button type="submit" form="expense-modal-form" className="btn btn-primary" disabled={submitting}>
                         <Receipt size={15} />
-                        {submitting ? "Salvando..." : "Salvar Gasto"}
+                        {submitting ? "Salvando..." : isEdit ? "Atualizar Gasto" : "Salvar Gasto"}
                     </button>
                 </>
             }

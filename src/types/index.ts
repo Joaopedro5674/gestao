@@ -1,4 +1,4 @@
-// STRICT SUPABASE & DOMAIN TYPES
+// STRICT SUPABASE & DOMAIN TYPES (v2.5)
 
 export interface Imovel {
     id: string;
@@ -10,7 +10,12 @@ export interface Imovel {
     telefone?: string | null;
     cliente_nome?: string | null;
     data_inicio_contrato?: string | null; // YYYY-MM-DD
+    data_fim_contrato?: string | null;    // YYYY-MM-DD
     observacoes?: string | null;
+    valor_mercado?: number | null;        // Para Cap Rate vs CDI
+    indice_reajuste?: 'IPCA' | 'IGPM' | 'FIXO' | string | null;
+    multa_atraso_pct?: number | null;     // Ex: 2.0 (%)
+    juros_mora_dia_pct?: number | null;   // Ex: 0.0333 (%/dia)
     created_at?: string;
     user_id?: string;
 }
@@ -52,6 +57,10 @@ export interface Emprestimo {
     created_at?: string;
     user_id?: string;
     cobranca_mensal?: boolean;
+    juros_antecipados?: boolean; // Descontado na hora: lucro retido na origem, cliente devolve o principal no final
+    multa_atraso_pct?: number | null;
+    juros_mora_dia_pct?: number | null;
+    contrato_origem_id?: string | null; // Link para contrato renovado/rolado
     tipo?: 'comum' | 'cartao';
     cartao_senha?: string | null;
     cartao_valor_retirada?: number | null;
@@ -66,10 +75,21 @@ export interface EmprestimoMes {
     emprestimo_id: string;
     user_id: string;
     mes_referencia: string; // YYYY-MM
-    data_vencimento?: string | null; // YYYY-MM-DD (optional in legacy rows)
+    data_vencimento?: string | null; // YYYY-MM-DD
     valor_juros: number;
     pago: boolean;
     pago_em?: string | null;
+    auto_quitado?: boolean; // true se quitado em lote ao finalizar o contrato
+    created_at?: string;
+}
+
+export interface EmprestimoAmortizacao {
+    id: string;
+    emprestimo_id: string;
+    user_id: string;
+    valor_amortizado: number;
+    data_amortizacao: string; // YYYY-MM-DD
+    observacao?: string | null;
     created_at?: string;
 }
 
@@ -95,6 +115,7 @@ export interface CapitalSummarySnapshot {
     total_monthly_yield_net: number;
     total_iof_provisioned: number;
     total_ir_provisioned: number;
+    weighted_cdi_pct?: number;
     banks: CapitalBankSummary[];
     lots: CapitalLotSummary[];
 }
@@ -142,4 +163,7 @@ export interface CapitalLotSummary {
     daily_yield_net: number;
     iof_exempt: boolean;
     days_until_iof_free: number;
+    next_ir_rate_pct?: number | null;
+    days_until_next_ir_drop?: number | null;
+    tax_step_drop_gain?: number;
 }

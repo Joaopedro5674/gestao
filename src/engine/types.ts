@@ -26,10 +26,10 @@ export interface TaxRulesConfig {
     code: string;
     name: string;
     is_exempt: boolean;
-    is_iof_exempt?: boolean; // Isenção de IOF (ex: Caixinhas sem IOF)
-    is_ir_exempt?: boolean;  // Isenção de IR (ex: LCI / LCA)
+    is_iof_exempt?: boolean;
+    is_ir_exempt?: boolean;
     iof_table_json: Record<number, number>;
-    ir_table_json: Record<number, number>;
+    ir_table_json: Record<number, number> | Array<{ max_days: number; rate: number }>;
 }
 
 export interface ProductRuleVersion {
@@ -44,8 +44,8 @@ export interface ProductRuleVersion {
     tax_rule_id: string;
     allows_partial_withdrawals: boolean;
     rounding_mode: RoundingMode;
-    tier_cap_limit?: number; // ex: 10000 (Até R$ 10.000,00 rende mais)
-    tier_secondary_percentage?: number; // ex: 100 (Excedente rende 100%)
+    tier_cap_limit?: number | null;
+    tier_secondary_percentage?: number | null;
     tax_rules_config?: TaxRulesConfig;
     product?: Product;
 }
@@ -58,6 +58,7 @@ export interface InvestmentLot {
     initial_principal: number;
     current_balance: number;
     status: 'ACTIVE' | 'PARTIAL_WITHDRAWN' | 'CLOSED';
+    closed_at?: string | null;
     notes?: string;
     created_at?: string;
     rule_version?: ProductRuleVersion;
@@ -107,6 +108,7 @@ export interface DivergenceMetric {
     divergence_cents: number;
     status: 'MATCH' | 'DIVERGENT' | 'ADJUSTED';
     adjustment_notes?: string;
+    created_at?: string;
 }
 
 export interface CalculatedLotState {
@@ -123,4 +125,5 @@ export interface CalculatedLotState {
     totalNetYield: number;
     dailyYieldGross: number;
     dailyYieldNet: number;
+    taxStepDropGain: number;
 }

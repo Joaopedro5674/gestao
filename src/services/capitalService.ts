@@ -4,7 +4,7 @@ import { IndexerEngine } from '@/engine/indexerEngine';
 import { RuleEngine } from '@/engine/ruleEngine';
 import { TaxEngine } from '@/engine/taxEngine';
 import { RoundingEngine } from '@/engine/roundingEngine';
-import { getTodayBRT } from '@/utils/dateBrt';
+import { addDaysYmd, getTodayBRT } from '@/utils/dateBrt';
 import type {
     Bank,
     InvestmentLot,
@@ -30,10 +30,10 @@ export interface CapitalEvaluationContext {
 }
 
 /**
- * Resolve o CDI atual tentando BCB SGS 12 e fazendo fallback para a última taxa válida em daily_rates.
+ * Resolve o CDI atual tentando BCB SGS 12 (com cache TTL 30m e timeout 3.5s) e fallback para daily_rates.
  */
-export async function resolveCurrentCdi(): Promise<{ rate: number; date: string; source: string }> {
-    const bcb = await IndexerEngine.fetchLatestCdiFromBCB();
+export async function resolveCurrentCdi(forceRefresh: boolean = false): Promise<{ rate: number; date: string; source: string }> {
+    const bcb = await IndexerEngine.fetchLatestCdiFromBCB(forceRefresh);
     if (bcb) return bcb;
 
     const { data: latestDb } = await supabaseAdmin
@@ -47,7 +47,7 @@ export async function resolveCurrentCdi(): Promise<{ rate: number; date: string;
     if (latestDb?.annual_rate) {
         return {
             rate: Number(latestDb.annual_rate),
-            date: String(latestDb.reference_date),
+            date: String(latestDb.reference_date).slice(0, 10),
             source: 'DB_CACHE',
         };
     }
@@ -59,23 +59,20 @@ export async function resolveCurrentCdi(): Promise<{ rate: number; date: string;
     };
 }
 
-/**
- * Filtra registros pertencentes ao userId autenticado (incluindo registros legados com UUID zerado para
- * evitar sumiço de aportes antigos em app pessoal antes de eventual backfill).
- */
 export function buildUserScopeOr(userId: string): string {
     return `user_id.eq.${userId},user_id.eq.${LEGACY_ZERO_UUID}`;
 }
 
 /**
- * Avalia toda a carteira de Capital em uma data de referência (hoje ou Time Machine),
- * reconstruindo resgates parciais, alocando teto de faixa (tier_cap_limit) no nível do produto
- * e compondo com a série histórica de CDI.
+ * Avalia toda a carteira de Capital em uma data de referência (hoje ou Time Machine).
+ * v2.5: verifica todos os erros do banco, isola teto por (user_id, product_id), respeita closed_at,
+ * calcula rendimento real do mês atual (total_monthly_yield_net), CDI médio ponderado e contagem regressiva de IR.
  */
 export async function evaluateCapitalPortfolio(params: {
     userId?: string | null;
     targetDate?: string;
     includeClosedInRaw?: boolean;
+    preloadedCdi?: { rate: number; date: string; source: string };
 }): Promise<CapitalEvaluationContext> {
     const targetDate = (params.targetDate || getTodayBRT()).slice(0, 10);
 
@@ -88,11 +85,10 @@ export async function evaluateCapitalPortfolio(params: {
         holidaysRes,
         ratesRes,
         lotsRes,
-        withdrawalsRes,
     ] = await Promise.all([
-        resolveCurrentCdi(),
-        supabaseAdmin.from('banks').select('*').eq('active', true).order('name'),
-        supabaseAdmin.from('products').select('*').eq('active', true),
+        params.preloadedCdi ? Promise.resolve(params.preloadedCdi) : resolveCurrentCdi(),
+        supabaseAdmin.from('banks').select('*').order('name'),
+        supabaseAdmin.from('products').select('*'),
         supabaseAdmin.from('product_rule_versions').select('*'),
         supabaseAdmin.from('tax_rules_config').select('*'),
         supabaseAdmin.from('holidays').select('holiday_date'),
@@ -107,22 +103,46 @@ export async function evaluateCapitalPortfolio(params: {
                 .select('*')
                 .or(buildUserScopeOr(params.userId))
                 .order('deposit_date', { ascending: true })
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true })
             : supabaseAdmin
                 .from('investment_lots')
                 .select('*')
-                .order('deposit_date', { ascending: true }),
-        supabaseAdmin
-            .from('withdrawals')
-            .select('*')
-            .order('withdrawal_date', { ascending: true }),
+                .order('deposit_date', { ascending: true })
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true }),
     ]);
+
+    const firstError =
+        banksRes.error ||
+        productsRes.error ||
+        versionsRes.error ||
+        taxRes.error ||
+        lotsRes.error;
+    if (firstError) {
+        throw new Error(`Falha ao carregar carteira de Capital: ${firstError.message}`);
+    }
 
     const banks = (banksRes.data || []) as Bank[];
     const products = (productsRes.data || []) as Product[];
     const versions = (versionsRes.data || []) as ProductRuleVersion[];
     const taxes = (taxRes.data || []) as TaxRulesConfig[];
     const allLots = (lotsRes.data || []) as InvestmentLot[];
-    const allWithdrawals = (withdrawalsRes.data || []) as Withdrawal[];
+
+    // Carrega withdrawals apenas dos lotes do usuário (evita full-table scan cross-tenant)
+    const lotIds = allLots.map((l) => l.id);
+    let allWithdrawals: Withdrawal[] = [];
+    if (lotIds.length > 0) {
+        const wRes = await supabaseAdmin
+            .from('withdrawals')
+            .select('*')
+            .in('lot_id', lotIds)
+            .order('withdrawal_date', { ascending: true });
+        if (wRes.error) {
+            throw new Error(`Falha ao carregar resgates: ${wRes.error.message}`);
+        }
+        allWithdrawals = (wRes.data || []) as Withdrawal[];
+    }
 
     const banksMap = new Map<string, Bank>(banks.map((b) => [b.id, b]));
     const productsMap = new Map<string, Product>(
@@ -152,23 +172,36 @@ export async function evaluateCapitalPortfolio(params: {
     if (!historicalRates.has(cdiInfo.date)) {
         historicalRates.set(cdiInfo.date, cdiInfo.rate);
     }
+    const sortedRateKeys = Array.from(historicalRates.keys()).sort();
 
-    // Mapa de resgates por lote ocorridos até targetDate (inclusive)
-    const withdrawnByLot = new Map<string, number>();
-    const totalWithdrawnByLotAllTime = new Map<string, number>();
+    // Data de referência do último dia do mês anterior (para rendimento real do mês atual)
+    const monthStartDate = `${targetDate.slice(0, 7)}-01`;
+    const prevMonthEndDate = addDaysYmd(monthStartDate, -1);
+
+    // Mapa de resgates por lote
+    const withdrawnUpToTargetMap = new Map<string, number>();
+    const withdrawnUpToPrevMonthMap = new Map<string, number>();
+    const totalWithdrawnAllTimeMap = new Map<string, number>();
+
     for (const w of allWithdrawals) {
         const amt = Number(w.principal_withdrawn) || 0;
-        totalWithdrawnByLotAllTime.set(w.lot_id, (totalWithdrawnByLotAllTime.get(w.lot_id) || 0) + amt);
-        if (String(w.withdrawal_date).slice(0, 10) <= targetDate) {
-            withdrawnByLot.set(w.lot_id, (withdrawnByLot.get(w.lot_id) || 0) + amt);
+        const wDate = String(w.withdrawal_date).slice(0, 10);
+        totalWithdrawnAllTimeMap.set(w.lot_id, (totalWithdrawnAllTimeMap.get(w.lot_id) || 0) + amt);
+        if (wDate <= targetDate) {
+            withdrawnUpToTargetMap.set(w.lot_id, (withdrawnUpToTargetMap.get(w.lot_id) || 0) + amt);
+        }
+        if (wDate <= prevMonthEndDate) {
+            withdrawnUpToPrevMonthMap.set(w.lot_id, (withdrawnUpToPrevMonthMap.get(w.lot_id) || 0) + amt);
         }
     }
 
-    // Controle de teto de faixa (tier_cap_limit) no nível do PRODUTO (alocado por ordem FIFO)
-    const remainingCapByProduct = new Map<string, number>();
+    // Controle de teto de faixa isolado por (user_id, product_id)
+    const remainingCapByUserProduct = new Map<string, number>();
+    const remainingCapPrevMonth = new Map<string, number>();
 
     const bankSummaryMap = new Map<string, CapitalBankSummary>();
     for (const b of banks) {
+        if (!b.active) continue;
         bankSummaryMap.set(b.id, {
             id: b.id,
             name: b.name,
@@ -187,10 +220,11 @@ export async function evaluateCapitalPortfolio(params: {
     let totalNetBalance = 0;
     let totalDailyYieldNet = 0;
     let totalAccumulatedYieldNet = 0;
+    let totalMonthlyYieldNet = 0;
     let totalIofProvisioned = 0;
     let totalIrProvisioned = 0;
+    let weightedCdiNumerator = 0;
 
-    // Filtrar e avaliar lotes existentes na targetDate
     for (const lot of allLots) {
         const depositDate = String(lot.deposit_date).slice(0, 10);
         if (depositDate > targetDate) continue;
@@ -199,34 +233,32 @@ export async function evaluateCapitalPortfolio(params: {
         if (!version) continue;
 
         const initialPrincipal = Number(lot.initial_principal) || 0;
-        const withdrawnUpToTarget = withdrawnByLot.get(lot.id) || 0;
-        const withdrawnAllTime = totalWithdrawnByLotAllTime.get(lot.id) || 0;
+        const withdrawnUpToTarget = withdrawnUpToTargetMap.get(lot.id) || 0;
+        const withdrawnAllTime = totalWithdrawnAllTimeMap.get(lot.id) || 0;
+        const closedAt = lot.closed_at ? String(lot.closed_at).slice(0, 10) : null;
 
-        // Reconstrução do principal efetivo na data alvo:
-        // Se existem registros de withdrawals, usa initial_principal - withdrawnUpToTarget.
-        // Caso o lote tenha sido fechado sem registro em withdrawals (ex: consolidação legada), respeita status CLOSED quando targetDate >= hoje.
         let effectivePrincipal: number;
         if (withdrawnAllTime > 0) {
             effectivePrincipal = Math.max(0, RoundingEngine.round(initialPrincipal - withdrawnUpToTarget, 2));
         } else if (lot.status === 'CLOSED') {
-            effectivePrincipal = 0;
+            // Respeita histórico anterior à data de fechamento/consolidação (Time Machine!)
+            effectivePrincipal = closedAt && targetDate < closedAt ? initialPrincipal : 0;
         } else {
             effectivePrincipal = Math.max(0, Number(lot.current_balance ?? initialPrincipal));
         }
 
         if (effectivePrincipal < 0.01) continue;
 
-        // Alocação de teto por produto
+        const capKey = `${lot.user_id || 'anon'}:${version.product_id}`;
         let allocatedTierCap: number | null = null;
         if (version.tier_cap_limit && Number(version.tier_cap_limit) > 0) {
-            const productId = version.product_id;
-            if (!remainingCapByProduct.has(productId)) {
-                remainingCapByProduct.set(productId, Number(version.tier_cap_limit));
+            if (!remainingCapByUserProduct.has(capKey)) {
+                remainingCapByUserProduct.set(capKey, Number(version.tier_cap_limit));
             }
-            const available = remainingCapByProduct.get(productId) || 0;
+            const available = remainingCapByUserProduct.get(capKey) || 0;
             const consumed = Math.min(effectivePrincipal, available);
             allocatedTierCap = consumed;
-            remainingCapByProduct.set(productId, Math.max(0, available - consumed));
+            remainingCapByUserProduct.set(capKey, Math.max(0, available - consumed));
         }
 
         const state = RuleEngine.evaluateLot(
@@ -239,8 +271,52 @@ export async function evaluateCapitalPortfolio(params: {
                 effectivePrincipal,
                 allocatedTierCap,
                 historicalRates,
+                sortedRateKeys,
             }
         );
+
+        // Rendimento líquido real gerado NESTE MÊS (evita confundir com acumulado de meses anteriores)
+        let lotMonthlyYieldNet = state.totalNetYield;
+        if (depositDate <= prevMonthEndDate) {
+            let prevCap: number | null = null;
+            if (version.tier_cap_limit && Number(version.tier_cap_limit) > 0) {
+                if (!remainingCapPrevMonth.has(capKey)) {
+                    remainingCapPrevMonth.set(capKey, Number(version.tier_cap_limit));
+                }
+                const availPrev = remainingCapPrevMonth.get(capKey) || 0;
+                prevCap = Math.min(effectivePrincipal, availPrev);
+                remainingCapPrevMonth.set(capKey, Math.max(0, availPrev - prevCap));
+            }
+            const prevMonthState = RuleEngine.evaluateLot(
+                lot,
+                version,
+                prevMonthEndDate,
+                cdiInfo.rate,
+                calendarEngine,
+                {
+                    effectivePrincipal,
+                    allocatedTierCap: prevCap,
+                    historicalRates,
+                    sortedRateKeys,
+                }
+            );
+            lotMonthlyYieldNet = RoundingEngine.round(
+                Math.max(0, state.totalNetYield - prevMonthState.totalNetYield),
+                2
+            );
+        }
+
+        // CDI efetivo ponderado do lote (considerando faixa primária + excedente)
+        const primaryPct = Number(version.indexer_percentage) || 100;
+        const excessPct =
+            version.tier_secondary_percentage !== null && version.tier_secondary_percentage !== undefined
+                ? Number(version.tier_secondary_percentage)
+                : 100;
+        const effectiveLotCdiPct =
+            allocatedTierCap !== null && effectivePrincipal > allocatedTierCap
+                ? (allocatedTierCap * primaryPct + (effectivePrincipal - allocatedTierCap) * excessPct) / effectivePrincipal
+                : primaryPct;
+        weightedCdiNumerator += effectivePrincipal * effectiveLotCdiPct;
 
         const product = version.product;
         const bank = product?.bank;
@@ -250,6 +326,7 @@ export async function evaluateCapitalPortfolio(params: {
         const taxRegime = TaxEngine.resolveTaxRegime(version.tax_rules_config);
         const iofExempt = taxRegime === 'NO_IOF' || taxRegime === 'EXEMPT' || state.calendarDays >= 30;
         const daysUntilIofFree = iofExempt ? 0 : Math.max(0, 30 - state.calendarDays);
+        const irDrop = TaxEngine.getNextIrBracketInfo(state.calendarDays, version.tax_rules_config);
 
         evaluatedLots.push({
             lot_id: lot.id,
@@ -259,11 +336,12 @@ export async function evaluateCapitalPortfolio(params: {
             product_id: version.product_id,
             product_name: product?.name || 'Renda Fixa',
             product_rule_version_id: lot.product_rule_version_id,
-            cdi_multiplier_pct: Number(version.indexer_percentage) || 100,
+            cdi_multiplier_pct: primaryPct,
             tier_cap_limit: version.tier_cap_limit ? Number(version.tier_cap_limit) : null,
-            excess_cdi_multiplier_pct: version.tier_secondary_percentage
-                ? Number(version.tier_secondary_percentage)
-                : null,
+            excess_cdi_multiplier_pct:
+                version.tier_secondary_percentage !== null && version.tier_secondary_percentage !== undefined
+                    ? Number(version.tier_secondary_percentage)
+                    : null,
             tax_regime: taxRegime,
             deposit_date: depositDate,
             initial_principal: initialPrincipal,
@@ -285,6 +363,9 @@ export async function evaluateCapitalPortfolio(params: {
             daily_yield_net: state.dailyYieldNet,
             iof_exempt: iofExempt,
             days_until_iof_free: daysUntilIofFree,
+            next_ir_rate_pct: irDrop.nextRatePct,
+            days_until_next_ir_drop: irDrop.daysUntilDrop,
+            tax_step_drop_gain: state.taxStepDropGain,
         });
 
         totalPrincipal += effectivePrincipal;
@@ -292,6 +373,7 @@ export async function evaluateCapitalPortfolio(params: {
         totalNetBalance += state.netBalance;
         totalDailyYieldNet += state.dailyYieldNet;
         totalAccumulatedYieldNet += state.totalNetYield;
+        totalMonthlyYieldNet += lotMonthlyYieldNet;
         totalIofProvisioned += state.iofAmount;
         totalIrProvisioned += state.irAmount;
 
@@ -324,10 +406,10 @@ export async function evaluateCapitalPortfolio(params: {
         total_net_balance: RoundingEngine.round(totalNetBalance, 2),
         total_daily_yield_net: RoundingEngine.round(totalDailyYieldNet, 2),
         total_accumulated_yield_net: RoundingEngine.round(totalAccumulatedYieldNet, 2),
-        // Mantido por compatibilidade com contratos existentes (ex: n8n)
-        total_monthly_yield_net: RoundingEngine.round(totalAccumulatedYieldNet, 2),
+        total_monthly_yield_net: RoundingEngine.round(totalMonthlyYieldNet, 2),
         total_iof_provisioned: RoundingEngine.round(totalIofProvisioned, 2),
         total_ir_provisioned: RoundingEngine.round(totalIrProvisioned, 2),
+        weighted_cdi_pct: totalPrincipal > 0 ? RoundingEngine.round(weightedCdiNumerator / totalPrincipal, 1) : 100,
         banks: Array.from(bankSummaryMap.values()),
         lots: evaluatedLots,
     };
@@ -343,4 +425,25 @@ export async function evaluateCapitalPortfolio(params: {
         withdrawals: allWithdrawals,
         versionsMap,
     };
+}
+
+/**
+ * Ordena lotes elegíveis conforme estratégia de resgate:
+ *  - FIFO: mais antigos primeiro (padrão bancário)
+ *  - MIN_TAX: menor carga tributária efetiva primeiro (isento LCI/LCA -> sem IOF -> menor IR -> menor imposto/R$ resgatado)
+ */
+export function sortLotsForWithdrawal(
+    lots: CapitalLotSummary[],
+    strategy: 'FIFO' | 'MIN_TAX' = 'FIFO'
+): CapitalLotSummary[] {
+    const copy = [...lots];
+    if (strategy === 'MIN_TAX') {
+        return copy.sort((a, b) => {
+            const taxRatioA = a.net_balance > 0 ? (a.iof_amount + a.ir_amount) / a.net_balance : 0;
+            const taxRatioB = b.net_balance > 0 ? (b.iof_amount + b.ir_amount) / b.net_balance : 0;
+            if (Math.abs(taxRatioA - taxRatioB) > 1e-6) return taxRatioA - taxRatioB;
+            return a.deposit_date.localeCompare(b.deposit_date);
+        });
+    }
+    return copy.sort((a, b) => a.deposit_date.localeCompare(b.deposit_date));
 }

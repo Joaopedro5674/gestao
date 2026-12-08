@@ -15,9 +15,11 @@ interface LogViewerProps {
 export default function LogViewer({ isOpen, onClose }: LogViewerProps) {
     const [logs, setLogs] = useState<CronLog[]>([]);
     const [loading, setLoading] = useState(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     const fetchLogs = useCallback(async () => {
         setLoading(true);
+        setErrorMsg(null);
         try {
             const { data, error } = await supabase
                 .from("cron_logs")
@@ -25,9 +27,13 @@ export default function LogViewer({ isOpen, onClose }: LogViewerProps) {
                 .order("executed_at", { ascending: false })
                 .limit(30);
 
-            if (!error && data) {
-                setLogs(data as CronLog[]);
+            if (error) {
+                setErrorMsg("Não foi possível carregar os registros de log.");
+                return;
             }
+            setLogs((data || []) as CronLog[]);
+        } catch {
+            setErrorMsg("Falha de conexão ao consultar logs.");
         } finally {
             setLoading(false);
         }
@@ -64,6 +70,10 @@ export default function LogViewer({ isOpen, onClose }: LogViewerProps) {
                     <div className="skeleton" style={{ height: 54 }} />
                     <div className="skeleton" style={{ height: 54 }} />
                 </div>
+            ) : errorMsg ? (
+                <div className="card-subtle" style={{ borderColor: "var(--danger-border)", color: "var(--danger)", fontSize: "0.86rem" }}>
+                    {errorMsg}
+                </div>
             ) : logs.length === 0 ? (
                 <div className="empty-state">
                     <div className="empty-state-icon">
@@ -88,24 +98,31 @@ export default function LogViewer({ isOpen, onClose }: LogViewerProps) {
                                     borderColor: isErr ? "var(--danger-border)" : "var(--border-subtle)",
                                 }}
                             >
-                                <div style={{ display: "flex", alignItems: "flex-start", gap: "0.65rem" }}>
+                                <div style={{ display: "flex", alignItems: "flex-start", gap: "0.65rem", minWidth: 0 }}>
                                     {isErr ? (
                                         <AlertCircle size={17} className="text-danger" style={{ marginTop: 2, flexShrink: 0 }} />
                                     ) : (
                                         <CheckCircle2 size={17} className="text-success" style={{ marginTop: 2, flexShrink: 0 }} />
                                     )}
-                                    <div>
+                                    <div style={{ minWidth: 0 }}>
                                         <div style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--text-primary)" }}>
                                             {log.type || log.source || "Rotina do Sistema"}
                                         </div>
                                         {log.message && (
-                                            <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: 2 }}>
+                                            <div
+                                                style={{
+                                                    fontSize: "0.78rem",
+                                                    color: "var(--text-secondary)",
+                                                    marginTop: 2,
+                                                    overflowWrap: "anywhere",
+                                                }}
+                                            >
                                                 {log.message}
                                             </div>
                                         )}
                                     </div>
                                 </div>
-                                <span className="mono text-muted" style={{ fontSize: "0.74rem", whiteSpace: "nowrap" }}>
+                                <span className="mono text-muted" style={{ fontSize: "0.74rem", whiteSpace: "nowrap", flexShrink: 0 }}>
                                     {formatDateTimeBR(log.executed_at)}
                                 </span>
                             </div>

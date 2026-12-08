@@ -39,5 +39,5 @@ export default function EditLoanPage() {
         );
     }
 
-    return <LoanForm mode="edit" loan={loan} />;
+    return <LoanForm key={loan.id} mode="edit" loan={loan} />;
 }

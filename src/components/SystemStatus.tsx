@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { formatDateTimeBR } from "@/utils/dateBrt";
 import { Activity, AlertCircle, CheckCircle2, RefreshCw } from "lucide-react";
@@ -13,42 +13,54 @@ export default function SystemStatus({ onOpenDetails }: SystemStatusProps) {
     const [status, setStatus] = useState<"loading" | "ok" | "warning" | "error">("loading");
     const [lastExec, setLastExec] = useState<string | null>(null);
 
+    const checkStatus = useCallback(async () => {
+        try {
+            const { data, error } = await supabase
+                .from("cron_logs")
+                .select("executed_at, status")
+                .order("executed_at", { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (error) {
+                setStatus("error");
+                return;
+            }
+            if (!data || !data.executed_at) {
+                setStatus("warning");
+                setLastExec(null);
+                return;
+            }
+            setLastExec(data.executed_at);
+            const execMs = new Date(data.executed_at).getTime();
+            if (!Number.isFinite(execMs)) {
+                setStatus("warning");
+                return;
+            }
+            const hours = (Date.now() - execMs) / (1000 * 60 * 60);
+            setStatus(data.status === "error" ? "error" : hours > 28 ? "warning" : "ok");
+        } catch {
+            setStatus("error");
+        }
+    }, []);
+
     useEffect(() => {
         let active = true;
-
         const run = async () => {
-            try {
-                const { data, error } = await supabase
-                    .from("cron_logs")
-                    .select("executed_at, status")
-                    .order("executed_at", { ascending: false })
-                    .limit(1)
-                    .maybeSingle();
-
-                if (!active) return;
-
-                if (error) {
-                    setStatus("error");
-                    return;
-                }
-                if (!data) {
-                    setStatus("warning");
-                    setLastExec(null);
-                    return;
-                }
-                setLastExec(data.executed_at);
-                const hours = (Date.now() - new Date(data.executed_at).getTime()) / (1000 * 60 * 60);
-                setStatus(data.status === "error" ? "error" : hours > 28 ? "warning" : "ok");
-            } catch {
-                if (active) setStatus("error");
-            }
+            if (!active) return;
+            await checkStatus();
         };
-
         void run();
+
+        const onCronUpdated = () => {
+            if (active) void checkStatus();
+        };
+        window.addEventListener("gestao:cron-updated", onCronUpdated);
         return () => {
             active = false;
+            window.removeEventListener("gestao:cron-updated", onCronUpdated);
         };
-    }, []);
+    }, [checkStatus]);
 
     const badgeClass =
         status === "ok"

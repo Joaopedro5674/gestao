@@ -4,7 +4,8 @@ import React, { useState } from "react";
 import { Scale, CheckCircle2, AlertTriangle, Trash2, RefreshCw } from "lucide-react";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/components/ToastProvider";
-import { formatBRL, formatCurrencyInput, parseCurrencyInput } from "@/utils/formatters";
+import ConfirmationModal from "@/components/ConfirmationModal";
+import { formatBRL, formatCurrencyInput, parseCurrencyInput, roundMoney } from "@/utils/formatters";
 import { formatDateBR } from "@/utils/dateBrt";
 import type { CapitalBankSummary, ConciliationHistoryItem } from "./types";
 
@@ -28,7 +29,7 @@ export default function ConciliationTab({
     const { showToast } = useToast();
     const [reportedRaw, setReportedRaw] = useState("");
     const [auditing, setAuditing] = useState(false);
-    const [clearing, setClearing] = useState(false);
+    const [clearOpen, setClearOpen] = useState(false);
     const [lastAudit, setLastAudit] = useState<{
         userReported: number;
         calculated: number;
@@ -38,6 +39,9 @@ export default function ConciliationTab({
     } | null>(null);
 
     const activeBank = banks.find((b) => b.id === selectedBankId) || banks[0];
+    const typedValue = reportedRaw.trim() ? parseCurrencyInput(reportedRaw) : null;
+    const liveDiff =
+        activeBank && typedValue !== null ? roundMoney(typedValue - activeBank.net_balance) : null;
 
     const runAudit = async (autoAdjust: boolean) => {
         if (!activeBank) {
@@ -64,10 +68,13 @@ export default function ConciliationTab({
             if (!res.ok) throw new Error(data.error || "Erro ao conciliar");
 
             setLastAudit(data.audit);
-            showToast(
-                autoAdjust ? "Ajuste de conciliação aplicado!" : "Auditoria concluída!",
-                data.audit.status === "DIVERGENT" ? "info" : "success"
-            );
+            if (autoAdjust && data.audit.status === "ADJUSTED") {
+                showToast("Ajuste de conciliação aplicado!", "success");
+            } else if (data.audit.status === "MATCH") {
+                showToast("Saldo 100% compatível com o motor!", "success");
+            } else {
+                showToast(data.audit.message || "Divergência detectada na auditoria.", "warning");
+            }
             await onSuccessRefresh();
         } catch (err) {
             showToast(err instanceof Error ? err.message : "Erro ao auditar.", "error");
@@ -77,17 +84,14 @@ export default function ConciliationTab({
     };
 
     const handleClearHistory = async () => {
-        setClearing(true);
-        try {
-            const res = await authFetch("/api/capital/conciliate", { method: "DELETE" });
-            if (!res.ok) throw new Error("Falha ao limpar histórico");
-            showToast("Histórico de conciliações limpo.", "info");
-            await onSuccessRefresh();
-        } catch {
+        const res = await authFetch("/api/capital/conciliate", { method: "DELETE" });
+        if (!res.ok) {
             showToast("Erro ao limpar histórico.", "error");
-        } finally {
-            setClearing(false);
+            return;
         }
+        showToast("Histórico de conciliações limpo.", "info");
+        setClearOpen(false);
+        await onSuccessRefresh();
     };
 
     return (
@@ -98,7 +102,7 @@ export default function ConciliationTab({
                     <h3 style={{ fontSize: "1rem" }}>Auditar Divergência (Motor vs App do Banco)</h3>
                 </div>
 
-                <div className="grid-2" style={{ marginBottom: "1rem" }}>
+                <div className="grid-2" style={{ marginBottom: "0.85rem" }}>
                     <div className="form-group" style={{ marginBottom: 0 }}>
                         <label htmlFor="conc-bank" className="label">Instituição</label>
                         <select
@@ -129,6 +133,14 @@ export default function ConciliationTab({
                             onChange={(e) => setReportedRaw(formatCurrencyInput(e.target.value))}
                             className="input mono"
                         />
+                        {liveDiff !== null && (
+                            <div style={{ fontSize: "0.74rem", marginTop: "0.25rem", color: Math.abs(liveDiff) <= 0.05 ? "var(--success)" : "var(--warning)" }}>
+                                Diferença estimada:{" "}
+                                <strong className="mono">
+                                    {formatBRL(liveDiff, { hide: hideValues, showSign: true })}
+                                </strong>
+                            </div>
+                        )}
                     </div>
                 </div>
 
@@ -180,9 +192,9 @@ export default function ConciliationTab({
                             <span>{lastAudit.message}</span>
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: "1.2rem", marginTop: "0.6rem", fontSize: "0.82rem" }}>
-                            <span>App do Banco: <strong className="mono">{formatBRL(lastAudit.userReported)}</strong></span>
-                            <span>Motor Core: <strong className="mono">{formatBRL(lastAudit.calculated)}</strong></span>
-                            <span>Diferença: <strong className="mono">{formatBRL(lastAudit.divergenceCents, { showSign: true })}</strong></span>
+                            <span>App do Banco: <strong className="mono">{formatBRL(lastAudit.userReported, { hide: hideValues })}</strong></span>
+                            <span>Motor Core: <strong className="mono">{formatBRL(lastAudit.calculated, { hide: hideValues })}</strong></span>
+                            <span>Diferença: <strong className="mono">{formatBRL(lastAudit.divergenceCents, { hide: hideValues, showSign: true })}</strong></span>
                         </div>
                     </div>
                 )}
@@ -195,9 +207,8 @@ export default function ConciliationTab({
                     {history.length > 0 && (
                         <button
                             type="button"
-                            onClick={() => void handleClearHistory()}
+                            onClick={() => setClearOpen(true)}
                             className="btn btn-ghost btn-sm"
-                            disabled={clearing}
                             style={{ color: "var(--danger)" }}
                         >
                             <Trash2 size={14} /> Limpar Histórico
@@ -256,6 +267,16 @@ export default function ConciliationTab({
                     </div>
                 )}
             </div>
+
+            <ConfirmationModal
+                isOpen={clearOpen}
+                onClose={() => setClearOpen(false)}
+                title="Limpar Histórico de Conciliações"
+                description="Deseja apagar todas as auditorias de conciliação registradas? Os lotes e ajustes já aplicados não serão revertidos."
+                confirmText="Limpar Histórico"
+                type="danger"
+                onConfirm={handleClearHistory}
+            />
         </div>
     );
 }

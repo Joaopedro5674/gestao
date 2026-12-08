@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
     Building2,
@@ -19,11 +19,11 @@ import {
     Terminal,
     TrendingUp,
     CheckCircle2,
-    LogOut,
     Sparkles,
+    MessageCircle,
+    CalendarClock,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { useAuth } from "@/context/AuthContext";
 import { useFinancialData } from "@/hooks/useFinancialData";
 import { supabase } from "@/lib/supabaseClient";
 import { authFetch } from "@/lib/authFetch";
@@ -39,10 +39,9 @@ import {
     formatMonthYearBR,
     getNowBRT,
 } from "@/utils/dateBrt";
-import { formatBRL } from "@/utils/formatters";
-import { calcularVencimentoParcela } from "@/utils/loanEngine";
+import { formatBRL, getWhatsAppUrl } from "@/utils/formatters";
+import { calcularVencimentoParcela, getLoanStatusSummary } from "@/utils/loanEngine";
 import { getRentPaymentStatus } from "@/utils/propertyEngine";
-import { exportToCSV, exportToExcel } from "@/utils/exportUtils";
 
 interface SmartAlert {
     id: string;
@@ -53,6 +52,11 @@ interface SmartAlert {
     amount?: number;
     href: string;
     sortScore: number;
+    whatsappUrl?: string | null;
+    quickAction?: {
+        label: string;
+        run: () => Promise<void>;
+    };
 }
 
 export default function DashboardPage() {
@@ -61,6 +65,7 @@ export default function DashboardPage() {
         imoveisPagamentos,
         emprestimos,
         emprestimosMeses,
+        emprestimosAmortizacoes,
         nisCalendar,
         capitalSummary,
         loading,
@@ -68,13 +73,16 @@ export default function DashboardPage() {
         hideValues,
         toggleHideValues,
         refreshData,
+        receberPagamento,
+        pagarParcelaJuros,
     } = useApp();
-    const { signOut } = useAuth();
     const { showToast } = useToast();
 
-    const nowBrt = getNowBRT();
-    const [selectedYm, setSelectedYm] = useState(nowBrt.yearMonth);
+    const [clock, setClock] = useState(() => getNowBRT());
+    const [selectedYm, setSelectedYm] = useState(() => getNowBRT().yearMonth);
     const [alertFilter, setAlertFilter] = useState<"all" | "danger" | "upcoming">("all");
+    const [showAllAlerts, setShowAllAlerts] = useState(false);
+    const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
 
     const [healthOpen, setHealthOpen] = useState(false);
     const [healthLoading, setHealthLoading] = useState(false);
@@ -82,11 +90,17 @@ export default function DashboardPage() {
     const [healthData, setHealthData] = useState<HealthCheckData | null>(null);
     const [logsOpen, setLogsOpen] = useState(false);
 
+    useEffect(() => {
+        const interval = setInterval(() => setClock(getNowBRT()), 60000);
+        return () => clearInterval(interval);
+    }, []);
+
     const { dashboard, spreadsheet } = useFinancialData(selectedYm);
 
-    const openHealthCheck = async () => {
+    const openHealthCheck = async (overrideCdi?: number | null) => {
         setHealthOpen(true);
         setHealthLoading(true);
+        const freshNow = getNowBRT();
         try {
             const [pingRes, cronRes] = await Promise.all([
                 supabase.from("imoveis").select("id").limit(1),
@@ -103,15 +117,15 @@ export default function DashboardPage() {
                 lastCronAt: cronRes.data?.executed_at || null,
                 lastCronStatus: cronRes.data?.status || null,
                 lastCronMessage: cronRes.data?.message || null,
-                cdiRate: capitalSummary?.cdi_annual_rate || null,
-                checkedAt: `${formatDateBR(nowBrt.dateStr)} ${nowBrt.timeStr}`,
+                cdiRate: overrideCdi ?? capitalSummary?.cdi_annual_rate ?? null,
+                checkedAt: `${formatDateBR(freshNow.dateStr)} ${freshNow.timeStr}`,
             });
         } catch {
             setHealthData({
                 dbConnected: false,
                 lastCronAt: null,
                 lastCronStatus: "error",
-                checkedAt: `${formatDateBR(nowBrt.dateStr)} ${nowBrt.timeStr}`,
+                checkedAt: `${formatDateBR(freshNow.dateStr)} ${freshNow.timeStr}`,
             });
         } finally {
             setHealthLoading(false);
@@ -123,9 +137,13 @@ export default function DashboardPage() {
         try {
             const res = await authFetch("/api/cron/keep-alive?type=manual");
             if (!res.ok) throw new Error("Falha ao rodar manutenção");
+            const payload = await res.json().catch(() => ({}));
+            if (typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("gestao:cron-updated"));
+            }
             showToast("Manutenção e snapshots atualizados!", "success");
             await refreshData();
-            await openHealthCheck();
+            await openHealthCheck(payload.cdi_rate ?? null);
         } catch {
             showToast("Não foi possível executar a manutenção agora.", "error");
         } finally {
@@ -133,49 +151,90 @@ export default function DashboardPage() {
         }
     };
 
-    // Central de Alertas Inteligentes (BRT exato, sem off-by-one, incluindo Capital IOF)
+    // Central de Alertas Inteligentes (com ações de 1 clique + WhatsApp + IOF & IR)
     const alerts = useMemo<SmartAlert[]>(() => {
         const list: SmartAlert[] = [];
-        const todayStr = nowBrt.dateStr;
+        const todayStr = clock.dateStr;
+        const currentYm = clock.yearMonth;
+        const imoveisMap = new Map(imoveis.map((i) => [i.id, i]));
+        const trackedCurrentPropIds = new Set<string>();
 
-        // 1. Aluguéis atrasados ou vencendo nos próximos 5 dias
+        // 1. Aluguéis registrados não pagos
         for (const p of imoveisPagamentos) {
+            if (p.mes_referencia.slice(0, 7) === currentYm) trackedCurrentPropIds.add(p.imovel_id);
             if (p.status === "pago") continue;
-            const im = imoveis.find((i) => i.id === p.imovel_id);
+            const im = imoveisMap.get(p.imovel_id);
             if (!im || !im.ativo) continue;
 
             const { dueDateStr } = getRentPaymentStatus(p, im.dia_pagamento, p.mes_referencia, todayStr);
             const diff = diffCalendarDays(todayStr, dueDateStr);
+            const val = Number(im.valor_aluguel);
 
-            if (diff < 0) {
+            if (diff < 0 || diff <= 5) {
+                const msg =
+                    diff < 0
+                        ? `Olá ${im.cliente_nome || ""}, tudo bem? Lembrete do aluguel de ${im.nome} (${formatMonthYearBR(p.mes_referencia)}), vencido em ${formatDateBR(dueDateStr)} no valor de ${formatBRL(val)}.`
+                        : `Olá ${im.cliente_nome || ""}, tudo bem? Lembrete do aluguel de ${im.nome} (${formatMonthYearBR(p.mes_referencia)}), com vencimento em ${formatDateBR(dueDateStr)} no valor de ${formatBRL(val)}.`;
+
                 list.push({
                     id: `rent-${p.id}`,
-                    severity: "danger",
+                    severity: diff < 0 ? "danger" : "warning",
                     category: "Imóvel",
-                    title: `${im.nome} — Atrasado há ${Math.abs(diff)} dia(s)`,
+                    title:
+                        diff < 0
+                            ? `${im.nome} — Atrasado há ${Math.abs(diff)} dia(s)`
+                            : diff === 0
+                                ? `${im.nome} — Vence HOJE`
+                                : `${im.nome} — Vence em ${diff} dia(s)`,
                     subtitle: `${im.cliente_nome || "Inquilino"} · Ref. ${formatMonthYearBR(p.mes_referencia)} (Venc. ${formatDateBR(dueDateStr)})`,
-                    amount: Number(im.valor_aluguel),
+                    amount: val,
                     href: `/properties/${im.id}`,
                     sortScore: diff,
+                    whatsappUrl: getWhatsAppUrl(im.telefone, msg),
+                    quickAction: {
+                        label: "Receber",
+                        run: () => receberPagamento(im.id, p.mes_referencia, { valor: val }),
+                    },
                 });
-            } else if (diff <= 5) {
+            }
+        }
+
+        // 1b. Imóveis ativos que ainda não têm linha no mês atual mas já venceram ou vencem em <= 5d
+        for (const im of imoveis) {
+            if (!im.ativo || trackedCurrentPropIds.has(im.id)) continue;
+            if (im.data_inicio_contrato && im.data_inicio_contrato.slice(0, 7) > currentYm) continue;
+            const { dueDateStr } = getRentPaymentStatus(undefined, im.dia_pagamento, currentYm, todayStr);
+            const diff = diffCalendarDays(todayStr, dueDateStr);
+            if (diff < 0 || diff <= 5) {
+                const val = Number(im.valor_aluguel);
                 list.push({
-                    id: `rent-${p.id}`,
-                    severity: "warning",
+                    id: `rent-auto-${im.id}-${currentYm}`,
+                    severity: diff < 0 ? "danger" : "warning",
                     category: "Imóvel",
-                    title: diff === 0 ? `${im.nome} — Vence HOJE` : `${im.nome} — Vence em ${diff} dia(s)`,
-                    subtitle: `${im.cliente_nome || "Inquilino"} · Vencimento ${formatDateBR(dueDateStr)}`,
-                    amount: Number(im.valor_aluguel),
+                    title:
+                        diff < 0
+                            ? `${im.nome} — Atrasado há ${Math.abs(diff)} dia(s)`
+                            : diff === 0
+                                ? `${im.nome} — Vence HOJE`
+                                : `${im.nome} — Vence em ${diff} dia(s)`,
+                    subtitle: `${im.cliente_nome || "Inquilino"} · Ref. ${formatMonthYearBR(currentYm)} (Venc. ${formatDateBR(dueDateStr)})`,
+                    amount: val,
                     href: `/properties/${im.id}`,
                     sortScore: diff,
+                    whatsappUrl: getWhatsAppUrl(im.telefone, `Olá ${im.cliente_nome || ""}, lembrete do aluguel de ${im.nome} (${formatBRL(val)}).`),
+                    quickAction: {
+                        label: "Receber",
+                        run: () => receberPagamento(im.id, currentYm, { valor: val }),
+                    },
                 });
             }
         }
 
         // 2. Parcelas mensais / retiradas NIS de empréstimos ativos
+        const emprestimosMap = new Map(emprestimos.map((e) => [e.id, e]));
         for (const m of emprestimosMeses) {
             if (m.pago) continue;
-            const emp = emprestimos.find((e) => e.id === m.emprestimo_id);
+            const emp = emprestimosMap.get(m.emprestimo_id);
             if (!emp || emp.status !== "ativo") continue;
 
             const dueStr = formatLocalDateISO(
@@ -183,75 +242,69 @@ export default function DashboardPage() {
             );
             const diff = diffCalendarDays(todayStr, dueStr);
             const labelTipo = emp.tipo === "cartao" ? "Retirada NIS" : "Juros Mensal";
+            const val = Number(m.valor_juros);
 
-            if (diff < 0) {
+            if (diff < 0 || diff <= 5) {
+                const msg = `Olá ${emp.cliente_nome}, lembrete da parcela de ${formatMonthYearBR(m.mes_referencia)} (${formatBRL(val)}) com vencimento em ${formatDateBR(dueStr)}.`;
                 list.push({
                     id: `loan-m-${m.id}`,
-                    severity: "danger",
-                    category: "Empréstimo",
-                    title: `${emp.cliente_nome} — ${labelTipo} atrasada (${Math.abs(diff)}d)`,
-                    subtitle: `Ref. ${formatMonthYearBR(m.mes_referencia)} · Venc. ${formatDateBR(dueStr)}`,
-                    amount: Number(m.valor_juros),
-                    href: `/loans/${emp.id}`,
-                    sortScore: diff,
-                });
-            } else if (diff <= 5) {
-                list.push({
-                    id: `loan-m-${m.id}`,
-                    severity: "warning",
+                    severity: diff < 0 ? "danger" : "warning",
                     category: "Empréstimo",
                     title:
-                        diff === 0
-                            ? `${emp.cliente_nome} — ${labelTipo} HOJE`
-                            : `${emp.cliente_nome} — ${labelTipo} em ${diff}d`,
-                    subtitle: `Vencimento ${formatDateBR(dueStr)}`,
-                    amount: Number(m.valor_juros),
+                        diff < 0
+                            ? `${emp.cliente_nome} — ${labelTipo} atrasada (${Math.abs(diff)}d)`
+                            : diff === 0
+                                ? `${emp.cliente_nome} — ${labelTipo} HOJE`
+                                : `${emp.cliente_nome} — ${labelTipo} em ${diff}d`,
+                    subtitle: `Ref. ${formatMonthYearBR(m.mes_referencia)} · Venc. ${formatDateBR(dueStr)}`,
+                    amount: val,
                     href: `/loans/${emp.id}`,
                     sortScore: diff,
+                    whatsappUrl: getWhatsAppUrl(emp.telefone, msg),
+                    quickAction: {
+                        label: "Receber",
+                        run: () => pagarParcelaJuros(m.id),
+                    },
                 });
             }
         }
 
-        // 3. Vencimento final de empréstimos comuns
+        // 3. Vencimento final de empréstimos comuns (usa saldo real após amortizações/juros antecipados!)
         for (const emp of emprestimos) {
             if (emp.status !== "ativo" || emp.tipo === "cartao" || !emp.data_fim) continue;
             const dueStr = emp.data_fim.slice(0, 10);
             const diff = diffCalendarDays(todayStr, dueStr);
-            const valor = emp.cobranca_mensal
-                ? Number(emp.valor_emprestado)
-                : Number(emp.valor_emprestado) + Number(emp.juros_total_contratado || 0);
+            if (diff > 5) continue;
 
-            if (diff < 0) {
-                list.push({
-                    id: `loan-end-${emp.id}`,
-                    severity: "danger",
-                    category: "Empréstimo",
-                    title: `${emp.cliente_nome} — Contrato vencido há ${Math.abs(diff)}d`,
-                    subtitle: `Quitação final prevista para ${formatDateBR(dueStr)}`,
-                    amount: valor,
-                    href: `/loans/${emp.id}`,
-                    sortScore: diff,
-                });
-            } else if (diff <= 5) {
-                list.push({
-                    id: `loan-end-${emp.id}`,
-                    severity: "warning",
-                    category: "Empréstimo",
-                    title:
-                        diff === 0
+            const summary = getLoanStatusSummary(emp, emprestimosMeses, nisCalendar, todayStr, emprestimosAmortizacoes);
+            const valor = emp.cobranca_mensal || emp.juros_antecipados
+                ? summary.principalRestante
+                : summary.remainingAmount;
+
+            list.push({
+                id: `loan-end-${emp.id}`,
+                severity: diff < 0 ? "danger" : "warning",
+                category: "Empréstimo",
+                title:
+                    diff < 0
+                        ? `${emp.cliente_nome} — Contrato vencido há ${Math.abs(diff)}d`
+                        : diff === 0
                             ? `${emp.cliente_nome} — Quitação HOJE`
                             : `${emp.cliente_nome} — Quitação em ${diff}d`,
-                    subtitle: `Vencimento final em ${formatDateBR(dueStr)}`,
-                    amount: valor,
-                    href: `/loans/${emp.id}`,
-                    sortScore: diff,
-                });
-            }
+                subtitle: `Vencimento final em ${formatDateBR(dueStr)}${emp.juros_antecipados ? " · Juros Antecipados" : ""}`,
+                amount: valor,
+                href: `/loans/${emp.id}`,
+                sortScore: diff,
+                whatsappUrl: getWhatsAppUrl(
+                    emp.telefone,
+                    `Olá ${emp.cliente_nome}, lembrete do vencimento final do contrato em ${formatDateBR(dueStr)} (${formatBRL(valor)}).`
+                ),
+            });
         }
 
-        // 4. Alertas inteligentes de Capital (lotes prestes a zerar IOF em <= 4 dias)
+        // 4. Alertas inteligentes de Capital (IOF zerando <= 5d e queda de faixa IR <= 7d)
         for (const lot of capitalSummary?.lots || []) {
-            if (!lot.iof_exempt && lot.days_until_iof_free > 0 && lot.days_until_iof_free <= 4) {
+            if (!lot.iof_exempt && lot.days_until_iof_free > 0 && lot.days_until_iof_free <= 5) {
                 list.push({
                     id: `cap-iof-${lot.lot_id}`,
                     severity: "info",
@@ -263,10 +316,39 @@ export default function DashboardPage() {
                     sortScore: 100 + lot.days_until_iof_free,
                 });
             }
+            if (
+                lot.days_until_next_ir_drop !== null &&
+                lot.days_until_next_ir_drop !== undefined &&
+                lot.days_until_next_ir_drop > 0 &&
+                lot.days_until_next_ir_drop <= 7
+            ) {
+                list.push({
+                    id: `cap-ir-${lot.lot_id}`,
+                    severity: "info",
+                    category: "Capital",
+                    title: `${lot.bank_name} (${lot.product_name}) cai IR para ${lot.next_ir_rate_pct}% em ${lot.days_until_next_ir_drop}d`,
+                    subtitle: `Aporte de ${formatDateBR(lot.deposit_date)} · Alíquota atual ${lot.ir_rate_pct}%`,
+                    amount: lot.net_balance,
+                    href: "/capital",
+                    sortScore: 120 + lot.days_until_next_ir_drop,
+                });
+            }
         }
 
         return list.sort((a, b) => a.sortScore - b.sortScore);
-    }, [imoveis, imoveisPagamentos, emprestimos, emprestimosMeses, nisCalendar, capitalSummary, nowBrt.dateStr]);
+    }, [
+        imoveis,
+        imoveisPagamentos,
+        emprestimos,
+        emprestimosMeses,
+        emprestimosAmortizacoes,
+        nisCalendar,
+        capitalSummary,
+        clock.dateStr,
+        clock.yearMonth,
+        receberPagamento,
+        pagarParcelaJuros,
+    ]);
 
     const visibleAlerts = useMemo(() => {
         if (alertFilter === "danger") return alerts.filter((a) => a.severity === "danger");
@@ -274,80 +356,117 @@ export default function DashboardPage() {
         return alerts;
     }, [alerts, alertFilter]);
 
-    const handleExportAllExcel = () => {
-        exportToExcel(
-            [
-                {
-                    name: "Aluguéis",
-                    data: spreadsheet.rentals.map((r) => ({
-                        Imóvel: r.propertyName,
-                        Inquilino: r.tenantName,
-                        Competência: r.monthLabel,
-                        Aluguel: r.rentValue,
-                        Gastos: r.expenses,
-                        "Lucro Líquido": r.netProfit,
-                        Status: r.status,
-                        "Recebido Em": r.paidDate || "—",
-                    })),
-                },
-                {
-                    name: "Empréstimos",
-                    data: spreadsheet.loans.map((l) => ({
-                        Cliente: l.clientName,
-                        Modalidade: l.modality,
-                        Principal: l.principal,
-                        "Taxa % a.m.": l.rate,
-                        Lucro: l.interest,
-                        "Total Contrato": l.total,
-                        "Já Recebido": l.paidAmount,
-                        "Saldo Restante": l.remainingAmount,
-                        Início: l.startDate,
-                        Vencimento: l.dueDate,
-                        Status: l.status,
-                        "Recebido Em": l.paidDate || "—",
-                    })),
-                },
-                {
-                    name: "Capital",
-                    data: spreadsheet.capital.map((c) => ({
-                        Instituição: c.bankName,
-                        Produto: c.productName,
-                        "Data Aporte": c.depositDate,
-                        "% CDI": c.cdiPct,
-                        Principal: c.principal,
-                        "Saldo Bruto": c.grossBalance,
-                        IOF: c.iofAmount,
-                        IR: c.irAmount,
-                        "Saldo Líquido": c.netBalance,
-                        "Lucro Líquido": c.netYield,
-                    })),
-                },
-            ],
-            `gestao-patrimonial-${nowBrt.dateStr}.xlsx`
-        );
-        showToast("Planilha Excel completa exportada!", "success");
+    const handleQuickAction = async (alert: SmartAlert) => {
+        if (!alert.quickAction || busyAlertId) return;
+        setBusyAlertId(alert.id);
+        try {
+            await alert.quickAction.run();
+        } catch {
+            // Toast já exibido pelo AppContext
+        } finally {
+            setBusyAlertId(null);
+        }
     };
 
-    const handleExportMonthCsv = () => {
-        const rows = spreadsheet.rentals
-            .filter((r) => r.monthRef === selectedYm)
-            .map((r) => ({
-                Imóvel: r.propertyName,
-                Inquilino: r.tenantName,
-                Competência: r.monthLabel,
-                Aluguel: r.rentValue,
-                Gastos: r.expenses,
-                "Lucro Líquido": r.netProfit,
-                Status: r.status,
-                "Recebido Em": r.paidDate || "",
-            }));
-
-        if (rows.length === 0) {
-            showToast("Sem registros de aluguel nesta competência para exportar.", "info");
-            return;
+    const handleExportAllExcel = async () => {
+        try {
+            const { exportToExcel } = await import("@/utils/exportUtils");
+            exportToExcel(
+                [
+                    {
+                        name: "Aluguéis",
+                        headers: ["Imóvel", "Inquilino", "Competência", "Aluguel (R$)", "Gastos (R$)", "Lucro Líquido (R$)", "Status", "Recebido Em"],
+                        data: spreadsheet.rentals.map((r) => ({
+                            Imóvel: r.propertyName,
+                            Inquilino: r.tenantName,
+                            Competência: r.monthLabel,
+                            "Aluguel (R$)": r.rentValue,
+                            "Gastos (R$)": r.expenses,
+                            "Lucro Líquido (R$)": r.netProfit,
+                            Status: r.status,
+                            "Recebido Em": r.paidDate || "—",
+                        })),
+                    },
+                    {
+                        name: "Gastos Imóveis",
+                        headers: ["Imóvel", "Competência", "Categoria", "Descrição", "Valor (R$)"],
+                        data: spreadsheet.expenses.map((g) => ({
+                            Imóvel: g.propertyName,
+                            Competência: g.monthLabel,
+                            Categoria: g.category,
+                            Descrição: g.description,
+                            "Valor (R$)": g.amount,
+                        })),
+                    },
+                    {
+                        name: "Empréstimos",
+                        headers: ["Cliente", "Modalidade", "Principal (R$)", "Abatido (R$)", "Taxa % a.m.", "Lucro (R$)", "Total Contrato (R$)", "Já Recebido (R$)", "Saldo Restante (R$)", "Início", "Vencimento", "Status", "Recebido Em"],
+                        data: spreadsheet.loans.map((l) => ({
+                            Cliente: l.clientName,
+                            Modalidade: l.modality,
+                            "Principal (R$)": l.principal,
+                            "Abatido (R$)": l.amortized,
+                            "Taxa % a.m.": l.rate,
+                            "Lucro (R$)": l.interest,
+                            "Total Contrato (R$)": l.total,
+                            "Já Recebido (R$)": l.paidAmount,
+                            "Saldo Restante (R$)": l.remainingAmount,
+                            Início: l.startDate,
+                            Vencimento: l.dueDate,
+                            Status: l.status,
+                            "Recebido Em": l.paidDate || "—",
+                        })),
+                    },
+                    {
+                        name: "Capital",
+                        headers: ["Instituição", "Produto", "Data Aporte", "% CDI", "Principal (R$)", "Saldo Bruto (R$)", "IOF (R$)", "IR (R$)", "Saldo Líquido (R$)", "Lucro Líquido (R$)"],
+                        data: spreadsheet.capital.map((c) => ({
+                            Instituição: c.bankName,
+                            Produto: c.productName,
+                            "Data Aporte": c.depositDate,
+                            "% CDI": c.cdiPct,
+                            "Principal (R$)": c.principal,
+                            "Saldo Bruto (R$)": c.grossBalance,
+                            "IOF (R$)": c.iofAmount,
+                            "IR (R$)": c.irAmount,
+                            "Saldo Líquido (R$)": c.netBalance,
+                            "Lucro Líquido (R$)": c.netYield,
+                        })),
+                    },
+                ],
+                `gestao-patrimonial-${clock.dateStr}.xlsx`
+            );
+            showToast("Planilha Excel completa (4 abas) exportada!", "success");
+        } catch {
+            showToast("Erro ao gerar planilha Excel.", "error");
         }
-        exportToCSV(rows, `alugueis-${selectedYm}.csv`);
-        showToast("CSV PT-BR exportado!", "success");
+    };
+
+    const handleExportMonthCsv = async () => {
+        try {
+            const rows = spreadsheet.rentals
+                .filter((r) => r.monthRef === selectedYm)
+                .map((r) => ({
+                    Imóvel: r.propertyName,
+                    Inquilino: r.tenantName,
+                    Competência: r.monthLabel,
+                    "Aluguel (R$)": r.rentValue,
+                    "Gastos (R$)": r.expenses,
+                    "Lucro Líquido (R$)": r.netProfit,
+                    Status: r.status,
+                    "Recebido Em": r.paidDate || "",
+                }));
+
+            if (rows.length === 0) {
+                showToast("Sem registros de aluguel nesta competência para exportar.", "info");
+                return;
+            }
+            const { exportToCSV } = await import("@/utils/exportUtils");
+            const ok = exportToCSV(rows, `alugueis-${selectedYm}.csv`);
+            if (ok) showToast("CSV PT-BR exportado!", "success");
+        } catch {
+            showToast("Erro ao exportar CSV.", "error");
+        }
     };
 
     if (loading) {
@@ -370,6 +489,7 @@ export default function DashboardPage() {
             : 0;
 
     const totalUrgent = alerts.filter((a) => a.severity === "danger").length;
+    const renderedAlerts = showAllAlerts ? visibleAlerts : visibleAlerts.slice(0, 10);
 
     return (
         <div className="page-shell">
@@ -393,13 +513,12 @@ export default function DashboardPage() {
                         <SystemStatus onOpenDetails={() => void openHealthCheck()} />
                         <span className="badge badge-neutral mono">
                             <Clock size={12} />
-                            {formatDateBR(nowBrt.dateStr)} · {nowBrt.timeStr}
+                            {formatDateBR(clock.dateStr)} · {clock.timeStr}
                         </span>
                     </div>
                 </div>
 
                 <div className="header-actions">
-                    {/* Seletor de Competência */}
                     <div
                         style={{
                             display: "inline-flex",
@@ -447,7 +566,7 @@ export default function DashboardPage() {
                         onClick={toggleHideValues}
                         className="btn btn-secondary btn-icon"
                         aria-label={hideValues ? "Mostrar valores" : "Ocultar valores"}
-                        title={hideValues ? "Mostrar valores" : "Ocultar valores"}
+                        title={hideValues ? "Mostrar valores (Shift+H)" : "Ocultar valores (Shift+H)"}
                     >
                         {hideValues ? <EyeOff size={17} /> : <Eye size={17} />}
                     </button>
@@ -470,17 +589,6 @@ export default function DashboardPage() {
                         title="Atualizar tudo"
                     >
                         <RefreshCw size={17} className={syncStatus === "syncing" ? "spin-anim" : ""} />
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => void signOut()}
-                        className="btn btn-danger-outline btn-icon hide-desktop"
-                        aria-label="Sair"
-                        title="Sair"
-                        style={{ display: "inline-flex" }}
-                    >
-                        <LogOut size={16} />
                     </button>
                 </div>
             </header>
@@ -505,7 +613,7 @@ export default function DashboardPage() {
                                 color: "var(--text-secondary)",
                             }}
                         >
-                            Patrimônio Líquido Ativo (Capital + Empréstimos)
+                            Patrimônio Líquido Ativo (Capital + Principal na Rua)
                         </span>
                         <div
                             className="mono"
@@ -534,6 +642,11 @@ export default function DashboardPage() {
                                     {formatBRL(dashboard.capitalDailyYieldNet, { hide: hideValues, showSign: true })}
                                 </span>
                             )}
+                            {dashboard.realEstateMarketValue > 0 && (
+                                <span className="badge badge-accent mono">
+                                    Imóveis: {formatBRL(dashboard.realEstateMarketValue, { hide: hideValues, compact: true })}
+                                </span>
+                            )}
                             <span className="badge badge-neutral">
                                 {dashboard.activePropertiesCount} imóveis · {dashboard.activeLoansCount} empréstimos
                             </span>
@@ -559,7 +672,7 @@ export default function DashboardPage() {
                                 {formatBRL(dashboard.operationalNetProfit, { hide: hideValues, showSign: true })}
                             </div>
                             <div className="kpi-meta" style={{ marginTop: "0.2rem" }}>
-                                Aluguéis líq. + juros recebidos
+                                Aluguéis líq. + lucro real juros
                             </div>
                         </div>
 
@@ -567,7 +680,7 @@ export default function DashboardPage() {
                             className="card-subtle"
                             style={{ background: "rgba(9, 11, 16, 0.55)", borderColor: "var(--border-default)" }}
                         >
-                            <div className="kpi-label">Pendências Críticas</div>
+                            <div className="kpi-label">Alertas Vencidos</div>
                             <div
                                 className={`kpi-value ${totalUrgent > 0 ? "text-danger" : "text-success"}`}
                                 style={{ marginTop: "0.25rem" }}
@@ -575,7 +688,7 @@ export default function DashboardPage() {
                                 {totalUrgent}
                             </div>
                             <div className="kpi-meta" style={{ marginTop: "0.2rem" }}>
-                                {totalUrgent === 0 ? "Tudo em dia hoje" : "Itens vencidos"}
+                                {totalUrgent === 0 ? "Tudo em dia hoje" : "Cobranças vencidas"}
                             </div>
                         </div>
                     </div>
@@ -584,7 +697,6 @@ export default function DashboardPage() {
 
             {/* 3 Blocos Vivos dos Pilares Financeiros */}
             <section className="grid-3" style={{ marginBottom: "1.5rem" }}>
-                {/* Pilar 1: Imóveis */}
                 <Link href="/properties" className="card card-interactive" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
@@ -637,7 +749,6 @@ export default function DashboardPage() {
                     </div>
                 </Link>
 
-                {/* Pilar 2: Empréstimos */}
                 <Link href="/loans" className="card card-interactive" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
@@ -655,14 +766,14 @@ export default function DashboardPage() {
                     </div>
 
                     <div>
-                        <div className="kpi-label">Juros Recebidos ({formatMonthYearBR(selectedYm).split(" ")[0]})</div>
+                        <div className="kpi-label">Lucro de Juros ({formatMonthYearBR(selectedYm).split(" ")[0]})</div>
                         <div className="mono text-success" style={{ fontSize: "1.45rem", fontWeight: 800, marginTop: "0.15rem" }}>
                             {formatBRL(dashboard.totalLoanInterestReceived, { hide: hideValues, showSign: true })}
                         </div>
                     </div>
 
                     <div className="card-subtle" style={{ padding: "0.65rem 0.8rem", display: "flex", justifyContent: "space-between", fontSize: "0.78rem" }}>
-                        <span className="text-secondary">Capital na Rua</span>
+                        <span className="text-secondary">Saldo Devedor na Rua</span>
                         <span className="mono text-primary" style={{ fontWeight: 700 }}>
                             {formatBRL(dashboard.activeLoansPrincipal, { hide: hideValues })}
                         </span>
@@ -670,7 +781,7 @@ export default function DashboardPage() {
 
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.76rem" }}>
                         <span className="text-muted">
-                            Lucro prev.: <span className="mono text-success">{formatBRL(dashboard.activeLoansExpectedProfit, { hide: hideValues })}</span>
+                            A receber: <span className="mono text-success">{formatBRL(dashboard.activeLoansTotalRemaining, { hide: hideValues })}</span>
                         </span>
                         {dashboard.overdueLoansCount > 0 ? (
                             <span className="badge badge-danger">{dashboard.overdueLoansCount} vencido(s)</span>
@@ -680,7 +791,6 @@ export default function DashboardPage() {
                     </div>
                 </Link>
 
-                {/* Pilar 3: Capital & Investimentos (AGORA 100% VIVO!) */}
                 <Link href="/capital" className="card card-interactive" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
@@ -691,7 +801,7 @@ export default function DashboardPage() {
                                 <h3 style={{ fontSize: "0.98rem" }}>Capital & CDI</h3>
                                 <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
                                     {capitalSummary
-                                        ? `${capitalSummary.lots.length} lote(s) em ${capitalSummary.banks.filter((b) => b.lot_count > 0).length} banco(s)`
+                                        ? `${capitalSummary.lots.length} lote(s) · ${capitalSummary.weighted_cdi_pct ?? 100}% CDI`
                                         : "Core Banking"}
                                 </span>
                             </div>
@@ -707,9 +817,9 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="card-subtle" style={{ padding: "0.65rem 0.8rem", display: "flex", justifyContent: "space-between", fontSize: "0.78rem" }}>
-                        <span className="text-secondary">Rendimento Hoje</span>
+                        <span className="text-secondary">Rendimento no Mês</span>
                         <span className="mono text-success" style={{ fontWeight: 700 }}>
-                            {formatBRL(dashboard.capitalDailyYieldNet, { hide: hideValues, showSign: true })}
+                            {formatBRL(dashboard.capitalMonthlyYieldNet, { hide: hideValues, showSign: true })}
                         </span>
                     </div>
 
@@ -722,14 +832,47 @@ export default function DashboardPage() {
                 </Link>
             </section>
 
+            {/* Fluxo de Caixa Projetado (30 / 60 / 90 dias) */}
+            <section className="card" style={{ marginBottom: "1.5rem" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", marginBottom: "1rem", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                        <CalendarClock size={18} className="text-accent" />
+                        <h2 style={{ fontSize: "1.02rem" }}>Fluxo de Caixa Projetado (Entradas Previstas)</h2>
+                    </div>
+                    <span className="badge badge-neutral">Aluguéis + Empréstimos + CDI Líq.</span>
+                </div>
+
+                <div className="grid-3">
+                    {dashboard.cashflowProjection.map((win) => (
+                        <div key={win.days} className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <span className="kpi-label">Próximos {win.days} dias</span>
+                                <span className="badge badge-accent mono">{win.days}d</span>
+                            </div>
+                            <div className="mono text-success" style={{ fontSize: "1.28rem", fontWeight: 800 }}>
+                                {formatBRL(win.totalProjected, { hide: hideValues, showSign: true })}
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.76rem", color: "var(--text-secondary)" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                    <span>Aluguéis</span>
+                                    <span className="mono">{formatBRL(win.rentInflow, { hide: hideValues })}</span>
+                                </div>
+                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                    <span>Empréstimos</span>
+                                    <span className="mono">{formatBRL(win.loanInflow, { hide: hideValues })}</span>
+                                </div>
+                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                    <span>CDI Est. (Líq.)</span>
+                                    <span className="mono text-accent">{formatBRL(win.capitalYieldEstimate, { hide: hideValues })}</span>
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </section>
+
             {/* Central de Atenção + Ações Rápidas */}
-            <section
-                style={{
-                    display: "grid",
-                    gridTemplateColumns: "minmax(0, 1fr)",
-                    gap: "1.25rem",
-                }}
-            >
+            <section style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "1.25rem" }}>
                 <div className="card">
                     <div
                         style={{
@@ -767,7 +910,7 @@ export default function DashboardPage() {
                                 onClick={() => setAlertFilter("upcoming")}
                                 className={`filter-pill ${alertFilter === "upcoming" ? "filter-pill-active" : ""}`}
                             >
-                                Próximos & IOF ({alerts.length - totalUrgent})
+                                Próximos & Fiscal ({alerts.length - totalUrgent})
                             </button>
                         </div>
                     </div>
@@ -782,7 +925,7 @@ export default function DashboardPage() {
                         </div>
                     ) : (
                         <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
-                            {visibleAlerts.slice(0, 12).map((alert) => {
+                            {renderedAlerts.map((alert) => {
                                 const borderCol =
                                     alert.severity === "danger"
                                         ? "var(--danger-border)"
@@ -797,9 +940,8 @@ export default function DashboardPage() {
                                             : "badge-info";
 
                                 return (
-                                    <Link
+                                    <div
                                         key={alert.id}
-                                        href={alert.href}
                                         className="card-subtle"
                                         style={{
                                             display: "flex",
@@ -808,10 +950,9 @@ export default function DashboardPage() {
                                             justifyContent: "space-between",
                                             gap: "0.75rem",
                                             borderColor: borderCol,
-                                            transition: "background-color 0.15s ease",
                                         }}
                                     >
-                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                        <Link href={alert.href} style={{ minWidth: 0, flex: 1 }}>
                                             <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                                                 <span className={`badge ${badgeClass}`}>{alert.category}</span>
                                                 <span style={{ fontWeight: 600, fontSize: "0.9rem", color: "var(--text-primary)" }}>
@@ -821,19 +962,58 @@ export default function DashboardPage() {
                                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.25rem" }}>
                                                 {alert.subtitle}
                                             </div>
-                                        </div>
+                                        </Link>
 
-                                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                                             {alert.amount !== undefined && (
-                                                <span className="mono" style={{ fontWeight: 700, fontSize: "0.92rem" }}>
+                                                <span className="mono" style={{ fontWeight: 700, fontSize: "0.92rem", marginRight: "0.2rem" }}>
                                                     {formatBRL(alert.amount, { hide: hideValues })}
                                                 </span>
                                             )}
-                                            <ArrowUpRight size={16} className="text-muted" />
+                                            {alert.whatsappUrl && (
+                                                <a
+                                                    href={alert.whatsappUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="btn btn-secondary btn-sm"
+                                                    title="Cobrar no WhatsApp"
+                                                    style={{ padding: "0.35rem 0.55rem" }}
+                                                >
+                                                    <MessageCircle size={14} />
+                                                </a>
+                                            )}
+                                            {alert.quickAction && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void handleQuickAction(alert)}
+                                                    disabled={busyAlertId !== null}
+                                                    className="btn btn-success btn-sm"
+                                                    style={{ padding: "0.35rem 0.65rem" }}
+                                                >
+                                                    <CheckCircle2 size={14} />
+                                                    {busyAlertId === alert.id ? "..." : alert.quickAction.label}
+                                                </button>
+                                            )}
+                                            <Link href={alert.href} className="btn btn-ghost btn-sm" aria-label="Abrir detalhe" style={{ padding: "0.35rem" }}>
+                                                <ArrowUpRight size={15} />
+                                            </Link>
                                         </div>
-                                    </Link>
+                                    </div>
                                 );
                             })}
+
+                            {visibleAlerts.length > 10 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAllAlerts((prev) => !prev)}
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ alignSelf: "center", marginTop: "0.25rem" }}
+                                >
+                                    {showAllAlerts
+                                        ? "Mostrar menos"
+                                        : `Ver mais ${visibleAlerts.length - 10} alerta(s)`}
+                                </button>
+                            )}
                         </div>
                     )}
                 </div>
@@ -847,14 +1027,14 @@ export default function DashboardPage() {
                         <div>
                             <div style={{ fontWeight: 700, fontSize: "0.94rem" }}>Planilha Geral</div>
                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
-                                Aluguéis, Empréstimos e Capital
+                                Aluguéis, Gastos, Empréstimos e Capital
                             </div>
                         </div>
                     </Link>
 
                     <button
                         type="button"
-                        onClick={handleExportAllExcel}
+                        onClick={() => void handleExportAllExcel()}
                         className="card card-interactive"
                         style={{ display: "flex", alignItems: "center", gap: "0.85rem", textAlign: "left" }}
                     >
@@ -864,14 +1044,14 @@ export default function DashboardPage() {
                         <div>
                             <div style={{ fontWeight: 700, fontSize: "0.94rem" }}>Exportar Excel (.xlsx)</div>
                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
-                                3 abas consolidadas
+                                4 abas consolidadas formatadas
                             </div>
                         </div>
                     </button>
 
                     <button
                         type="button"
-                        onClick={handleExportMonthCsv}
+                        onClick={() => void handleExportMonthCsv()}
                         className="card card-interactive"
                         style={{ display: "flex", alignItems: "center", gap: "0.85rem", textAlign: "left" }}
                     >
@@ -881,7 +1061,7 @@ export default function DashboardPage() {
                         <div>
                             <div style={{ fontWeight: 700, fontSize: "0.94rem" }}>CSV Aluguéis ({selectedYm})</div>
                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
-                                Formato PT-BR compatível com Excel
+                                Formato PT-BR compatível com SOMA()
                             </div>
                         </div>
                     </button>

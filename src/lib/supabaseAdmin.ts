@@ -29,12 +29,12 @@ function resolveAdminClient(): SupabaseClient {
  * Nunca faz fallback para ANON_KEY e não contém URLs hardcoded.
  */
 export const supabaseAdmin: SupabaseClient = new Proxy({} as SupabaseClient, {
-    get(_target, prop, receiver) {
+    get(_target, prop) {
         if (typeof window !== 'undefined') {
             throw new Error('supabaseAdmin não pode ser acessado no cliente.');
         }
         const client = resolveAdminClient();
-        const value = Reflect.get(client, prop, receiver);
+        const value = Reflect.get(client, prop, client);
         return typeof value === 'function' ? value.bind(client) : value;
     },
 });

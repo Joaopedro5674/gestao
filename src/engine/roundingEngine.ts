@@ -1,7 +1,7 @@
 import { RoundingMode } from "./types";
 
 /**
- * Motor de arredondamento financeiro sem deriva IEEE-754 e com suporte correto a negativos.
+ * Motor de arredondamento financeiro imune a deriva IEEE-754, notação científica (1e-7) e -0.
  */
 export class RoundingEngine {
     public static round(value: number, decimals: number = 2, mode: RoundingMode = 'HALF_EVEN'): number {
@@ -9,10 +9,14 @@ export class RoundingEngine {
 
         const sign = value < 0 ? -1 : 1;
         const abs = Math.abs(value);
-        const factor = Math.pow(10, decimals);
+        if (abs < 1e-12) return 0;
 
-        // Shift decimal usando exponencial para evitar erros como 1.005 * 100 = 100.49999999999999
-        const shifted = Number(`${abs}e${decimals}`);
+        const factor = Math.pow(10, decimals);
+        // Evita bug NaN em `${abs}e${decimals}` quando abs já está em notação científica (ex: 1e-7)
+        const absStr = String(abs);
+        const shifted = absStr.includes('e') || absStr.includes('E')
+            ? abs * factor
+            : Number(`${absStr}e${decimals}`);
 
         let roundedInt: number;
         switch (mode) {

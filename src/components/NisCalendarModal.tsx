@@ -2,9 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Calendar, RotateCcw, Save } from "lucide-react";
-import { supabase } from "@/lib/supabaseClient";
 import { useApp } from "@/context/AppContext";
-import { useToast } from "./ToastProvider";
 import Modal from "./ui/Modal";
 import { DEFAULT_NIS_DAYS } from "@/utils/loanEngine";
 
@@ -17,13 +15,13 @@ interface NisCalendarModalProps {
 }
 
 export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: NisCalendarModalProps) {
-    const { nisCalendar, refreshData } = useApp();
-    const { showToast } = useToast();
+    const { nisCalendar, salvarCalendarioNis } = useApp();
 
-    // Guarda como string durante edição para permitir apagar o dígito livremente
     const [draft, setDraft] = useState<Record<number, string>>({});
+    const [recalcularAtivos, setRecalcularAtivos] = useState(true);
     const [saving, setSaving] = useState(false);
 
+    // CORRIGIDO P1: só inicializa o rascunho quando o modal ABRE (não apaga edições se Realtime disparar!)
     useEffect(() => {
         if (!isOpen) return;
         const next: Record<number, string> = {};
@@ -31,7 +29,8 @@ export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: Nis
             next[nis] = String(nisCalendar[nis] ?? DEFAULT_NIS_DAYS[nis]);
         }
         setDraft(next);
-    }, [isOpen, nisCalendar]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen]);
 
     const handleResetDefaults = () => {
         const next: Record<number, string> = {};
@@ -51,25 +50,17 @@ export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: Nis
         e.preventDefault();
         setSaving(true);
         try {
-            const rows = NIS_ORDER.map((nis) => {
+            const payload: Record<number, number> = {};
+            for (const nis of NIS_ORDER) {
                 const parsed = Math.floor(Number(draft[nis]));
-                const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(31, parsed) : DEFAULT_NIS_DAYS[nis];
-                return { final_nis: nis, dia_pagamento: clamped };
-            });
+                payload[nis] = Number.isFinite(parsed) && parsed >= 1 ? Math.min(31, parsed) : DEFAULT_NIS_DAYS[nis];
+            }
 
-            const { error } = await supabase
-                .from("calendario_nis")
-                .upsert(rows, { onConflict: "final_nis" });
-
-            if (error) throw error;
-
-            await refreshData();
+            await salvarCalendarioNis(payload, recalcularAtivos);
             onSaveSuccess?.();
-            showToast("Calendário NIS sincronizado com sucesso!", "success");
             onClose();
-        } catch (err) {
-            console.error("Erro ao salvar NIS:", err);
-            showToast("Erro ao salvar calendário NIS.", "error");
+        } catch {
+            // Toast já exibido pelo AppContext
         } finally {
             setSaving(false);
         }
@@ -80,7 +71,7 @@ export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: Nis
             isOpen={isOpen}
             onClose={onClose}
             title="Calendário NIS — Dias de Recebimento"
-            subtitle="Configure o dia padrão de pagamento por dígito final do NIS. Meses com menos dias (ex: Fevereiro) são ajustados automaticamente para o último dia útil/civil."
+            subtitle="Configure o dia padrão de pagamento por dígito final do NIS. Meses com menos dias (ex: Fevereiro) são ajustados automaticamente para o último dia civil do mês."
             size="md"
             disableBackdropClose={saving}
             footer={
@@ -104,7 +95,7 @@ export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: Nis
                 </>
             }
         >
-            <form id="nis-calendar-form" onSubmit={handleSave}>
+            <form id="nis-calendar-form" onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
                 <div
                     style={{
                         display: "grid",
@@ -156,6 +147,26 @@ export default function NisCalendarModal({ isOpen, onClose, onSaveSuccess }: Nis
                         </div>
                     ))}
                 </div>
+
+                <label
+                    className="card-subtle"
+                    style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "0.65rem",
+                        cursor: "pointer",
+                        fontSize: "0.84rem",
+                    }}
+                >
+                    <input
+                        type="checkbox"
+                        checked={recalcularAtivos}
+                        onChange={(e) => setRecalcularAtivos(e.target.checked)}
+                    />
+                    <span>
+                        <strong>Reagendar parcelas pendentes</strong> de contratos Cartão NIS ativos automaticamente conforme os novos dias.
+                    </span>
+                </label>
             </form>
         </Modal>
     );

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Save, Trash2, Building2 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
@@ -35,6 +36,19 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
     const [dataInicioContrato, setDataInicioContrato] = useState(
         property?.data_inicio_contrato ? property.data_inicio_contrato.slice(0, 10) : ""
     );
+    const [dataFimContrato, setDataFimContrato] = useState(
+        property?.data_fim_contrato ? property.data_fim_contrato.slice(0, 10) : ""
+    );
+    const [valorMercadoRaw, setValorMercadoRaw] = useState(
+        property?.valor_mercado ? formatNumberToInput(property.valor_mercado) : ""
+    );
+    const [indiceReajuste, setIndiceReajuste] = useState(property?.indice_reajuste || "IPCA");
+    const [multaPct, setMultaPct] = useState(
+        property?.multa_atraso_pct ? String(property.multa_atraso_pct).replace(".", ",") : ""
+    );
+    const [moraDiaPct, setMoraDiaPct] = useState(
+        property?.juros_mora_dia_pct ? String(property.juros_mora_dia_pct).replace(".", ",") : ""
+    );
     const [observacoes, setObservacoes] = useState(property?.observacoes || "");
     const [ativo, setAtivo] = useState(property ? property.ativo : true);
 
@@ -43,6 +57,8 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
     const [deleteModalOpen, setDeleteModalOpen] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    // CORRIGIDO P1: depende apenas de [mode, property?.id] para que Realtime nunca apague o que o usuário está digitando!
+    const propId = property?.id;
     useEffect(() => {
         if (mode === "edit" && property) {
             setNome(property.nome || "");
@@ -52,10 +68,18 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
             setValorRaw(formatNumberToInput(property.valor_aluguel));
             setDiaPagamento(String(property.dia_pagamento || 10));
             setDataInicioContrato(property.data_inicio_contrato?.slice(0, 10) || "");
+            setDataFimContrato(property.data_fim_contrato?.slice(0, 10) || "");
+            setValorMercadoRaw(property.valor_mercado ? formatNumberToInput(property.valor_mercado) : "");
+            setIndiceReajuste(property.indice_reajuste || "IPCA");
+            setMultaPct(property.multa_atraso_pct ? String(property.multa_atraso_pct).replace(".", ",") : "");
+            setMoraDiaPct(property.juros_mora_dia_pct ? String(property.juros_mora_dia_pct).replace(".", ",") : "");
             setObservacoes(property.observacoes || "");
             setAtivo(property.ativo);
         }
-    }, [mode, property]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [mode, propId]);
+
+    const backHref = mode === "edit" && property ? `/properties/${property.id}` : "/properties";
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -63,6 +87,10 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
 
         const parsedRent = parseCurrencyInput(valorRaw);
         const parsedDay = Math.floor(Number(diaPagamento));
+        const phoneDigits = telefone.replace(/\D/g, "");
+        const parsedMarket = valorMercadoRaw ? parseCurrencyInput(valorMercadoRaw) : null;
+        const parsedMulta = multaPct ? Number(multaPct.replace(",", ".")) : 0;
+        const parsedMora = moraDiaPct ? Number(moraDiaPct.replace(",", ".")) : 0;
 
         if (!nome.trim()) {
             setError("Informe o nome ou identificação do imóvel.");
@@ -76,6 +104,14 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
             setError("Informe um dia de vencimento entre 1 e 31.");
             return;
         }
+        if (phoneDigits.length > 0 && phoneDigits.length < 10) {
+            setError("Telefone incompleto. Informe DDD + número (10 ou 11 dígitos) ou deixe em branco.");
+            return;
+        }
+        if (dataInicioContrato && dataFimContrato && dataFimContrato < dataInicioContrato) {
+            setError("A data de término do contrato deve ser posterior ao início.");
+            return;
+        }
 
         setSubmitting(true);
         try {
@@ -87,6 +123,11 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
                 valor_aluguel: parsedRent,
                 dia_pagamento: parsedDay,
                 data_inicio_contrato: dataInicioContrato || null,
+                data_fim_contrato: dataFimContrato || null,
+                valor_mercado: parsedMarket && parsedMarket > 0 ? parsedMarket : null,
+                indice_reajuste: indiceReajuste || "IPCA",
+                multa_atraso_pct: Number.isFinite(parsedMulta) && parsedMulta >= 0 ? parsedMulta : 0,
+                juros_mora_dia_pct: Number.isFinite(parsedMora) && parsedMora >= 0 ? parsedMora : 0,
                 observacoes: observacoes.trim() || null,
                 ativo,
             };
@@ -109,8 +150,9 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
         if (!property) return;
         setDeleting(true);
         try {
-            await deletarImovel(property.id);
+            const idToDelete = property.id;
             router.replace("/properties");
+            await deletarImovel(idToDelete);
         } catch {
             setDeleting(false);
         }
@@ -120,14 +162,13 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
         <div className="page-shell page-shell-narrow">
             <header className="page-header">
                 <div>
-                    <button
-                        type="button"
-                        onClick={() => router.back()}
+                    <Link
+                        href={backHref}
                         className="btn btn-ghost btn-sm"
                         style={{ paddingLeft: 0, marginBottom: "0.35rem" }}
                     >
                         <ArrowLeft size={15} /> Voltar
-                    </button>
+                    </Link>
                     <div className="page-eyebrow">
                         <Building2 size={13} />
                         <span>{mode === "create" ? "Novo Ativo Imobiliário" : "Editar Contrato"}</span>
@@ -223,7 +264,7 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
 
                 <div>
                     <h3 style={{ marginBottom: "0.85rem", fontSize: "0.95rem", color: "var(--text-secondary)" }}>
-                        Condições do Aluguel
+                        Condições do Aluguel & Contrato
                     </h3>
                     <div className="grid-3">
                         <div className="form-group">
@@ -244,16 +285,31 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
                             <label htmlFor="prop-dia" className="label">Dia de Vencimento (1–31) *</label>
                             <input
                                 id="prop-dia"
-                                type="number"
-                                min={1}
-                                max={31}
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={2}
                                 required
                                 value={diaPagamento}
-                                onChange={(e) => setDiaPagamento(e.target.value)}
+                                onChange={(e) => setDiaPagamento(e.target.value.replace(/\D/g, "").slice(0, 2))}
                                 className="input mono"
                             />
                         </div>
 
+                        <div className="form-group">
+                            <label htmlFor="prop-mercado" className="label">Valor de Mercado (p/ Cap Rate)</label>
+                            <input
+                                id="prop-mercado"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Ex: 350.000,00"
+                                value={valorMercadoRaw}
+                                onChange={(e) => setValorMercadoRaw(formatCurrencyInput(e.target.value))}
+                                className="input mono"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid-3">
                         <div className="form-group">
                             <label htmlFor="prop-inicio" className="label">Início do Contrato</label>
                             <input
@@ -264,13 +320,66 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
                                 className="input mono"
                             />
                         </div>
+
+                        <div className="form-group">
+                            <label htmlFor="prop-fim" className="label">Término / Renovação</label>
+                            <input
+                                id="prop-fim"
+                                type="date"
+                                value={dataFimContrato}
+                                onChange={(e) => setDataFimContrato(e.target.value)}
+                                className="input mono"
+                            />
+                        </div>
+
+                        <div className="form-group">
+                            <label htmlFor="prop-indice" className="label">Índice de Reajuste</label>
+                            <select
+                                id="prop-indice"
+                                value={indiceReajuste}
+                                onChange={(e) => setIndiceReajuste(e.target.value)}
+                                className="select"
+                            >
+                                <option value="IPCA">IPCA (Anual)</option>
+                                <option value="IGPM">IGP-M (Anual)</option>
+                                <option value="FIXO">Fixo / Combinado</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div className="grid-2">
+                        <div className="form-group">
+                            <label htmlFor="prop-multa" className="label">Multa por Atraso (% opcional)</label>
+                            <input
+                                id="prop-multa"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Ex: 2 ou 10"
+                                value={multaPct}
+                                onChange={(e) => setMultaPct(e.target.value.replace(/[^\d.,]/g, ""))}
+                                className="input mono"
+                            />
+                        </div>
+
+                        <div className="form-group">
+                            <label htmlFor="prop-mora" className="label">Juros de Mora (% ao dia, opcional)</label>
+                            <input
+                                id="prop-mora"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Ex: 0,033"
+                                value={moraDiaPct}
+                                onChange={(e) => setMoraDiaPct(e.target.value.replace(/[^\d.,]/g, ""))}
+                                className="input mono"
+                            />
+                        </div>
                     </div>
 
                     <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="prop-obs" className="label">Observações / Reajuste</label>
+                        <label htmlFor="prop-obs" className="label">Observações / Caução</label>
                         <textarea
                             id="prop-obs"
-                            placeholder="Ex: Caução de 2 meses, reajuste anual pelo IGP-M..."
+                            placeholder="Ex: Caução de 2 meses, reajuste anual pelo IPCA..."
                             value={observacoes}
                             onChange={(e) => setObservacoes(e.target.value)}
                             className="textarea"
@@ -291,7 +400,7 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
                         <div>
                             <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Contrato Ativo</div>
                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
-                                Imóveis inativos pausam novas cobranças mensais mas preservam todo o histórico.
+                                Desativar pausa novas cobranças mensais, limpa pendências zeradas do mês atual e preserva o histórico.
                             </div>
                         </div>
                         <button
@@ -307,9 +416,9 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
                 )}
 
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem", paddingTop: "0.5rem" }}>
-                    <button type="button" onClick={() => router.back()} className="btn btn-secondary" disabled={submitting}>
+                    <Link href={backHref} className="btn btn-secondary">
                         Cancelar
-                    </button>
+                    </Link>
                     <button type="submit" className="btn btn-primary" disabled={submitting}>
                         <Save size={16} />
                         {submitting ? "Salvando..." : mode === "create" ? "Cadastrar Imóvel" : "Salvar Alterações"}

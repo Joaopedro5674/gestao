@@ -11,12 +11,16 @@ import {
     ArrowUpRight,
     Calendar,
     User,
+    MessageCircle,
+    ChevronLeft,
+    ChevronRight,
+    TrendingUp,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import ExpenseModal from "@/components/ExpenseModal";
 import { getNowBRT } from "@/utils/dateBrt";
-import { formatBRL, roundMoney } from "@/utils/formatters";
-import { getPropertySummary } from "@/utils/propertyEngine";
+import { formatBRL, getWhatsAppUrl, normalizeSearch, roundMoney } from "@/utils/formatters";
+import { calcularCapRate, getPropertySummary } from "@/utils/propertyEngine";
 import type { Imovel } from "@/types";
 
 type PropertyFilter = "ativos" | "atrasados" | "pendentes" | "em_dia" | "inativos";
@@ -26,12 +30,14 @@ export default function PropertiesPage() {
         imoveis,
         imoveisPagamentos,
         imoveisGastos,
+        capitalSummary,
         loading,
         hideValues,
         adicionarGasto,
     } = useApp();
 
     const nowBrt = getNowBRT();
+    const [viewYear, setViewYear] = useState(nowBrt.year);
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState<PropertyFilter>("ativos");
     const [expenseTarget, setExpenseTarget] = useState<Imovel | null>(null);
@@ -43,27 +49,36 @@ export default function PropertiesPage() {
                 im,
                 imoveisPagamentos,
                 imoveisGastos,
-                nowBrt.year,
+                viewYear,
                 nowBrt.yearMonth,
                 nowBrt.dateStr
             ),
         }));
-    }, [imoveis, imoveisPagamentos, imoveisGastos, nowBrt.year, nowBrt.yearMonth, nowBrt.dateStr]);
+    }, [imoveis, imoveisPagamentos, imoveisGastos, viewYear, nowBrt.yearMonth, nowBrt.dateStr]);
 
+    // KPIs 100% alinhados com o Dashboard (receita/despesas do mês consideram todos os imóveis; expectativa/atraso apenas ativos)
     const kpis = useMemo(() => {
         const actives = enriched.filter((e) => e.imovel.ativo);
+        const expected = roundMoney(actives.reduce((a, e) => a + Number(e.imovel.valor_aluguel || 0), 0));
+        const received = roundMoney(enriched.reduce((a, e) => a + e.summary.currentMonthRevenue, 0));
+        const expenses = roundMoney(enriched.reduce((a, e) => a + e.summary.currentMonthExpenses, 0));
+        const net = roundMoney(received - expenses);
+
         return {
-            expected: roundMoney(actives.reduce((a, e) => a + Number(e.imovel.valor_aluguel || 0), 0)),
-            received: roundMoney(actives.reduce((a, e) => a + e.summary.currentMonthRevenue, 0)),
-            net: roundMoney(actives.reduce((a, e) => a + e.summary.currentMonthNet, 0)),
+            expected,
+            received,
+            expenses,
+            net,
             overdueProps: actives.filter((e) => e.summary.primaryStatus === "atrasado").length,
+            pendingProps: actives.filter((e) => e.summary.primaryStatus === "pendente").length,
+            okProps: actives.filter((e) => e.summary.primaryStatus === "em_dia").length,
             inactiveCount: enriched.filter((e) => !e.imovel.ativo).length,
         };
     }, [enriched]);
 
     const filtered = useMemo(() => {
-        const q = search.trim().toLowerCase();
-        return enriched.filter(({ imovel, summary }) => {
+        const q = normalizeSearch(search);
+        const list = enriched.filter(({ imovel, summary }) => {
             if (filter === "inativos") {
                 if (imovel.ativo) return false;
             } else {
@@ -74,11 +89,15 @@ export default function PropertiesPage() {
             }
 
             if (q) {
-                const hay = `${imovel.nome} ${imovel.cliente_nome || ""} ${imovel.endereco || ""}`.toLowerCase();
+                const hay = normalizeSearch(`${imovel.nome} ${imovel.cliente_nome || ""} ${imovel.endereco || ""}`);
                 if (!hay.includes(q)) return false;
             }
             return true;
         });
+
+        // Atrasados sempre no topo para ação imediata
+        const order = { atrasado: 0, pendente: 1, em_dia: 2 };
+        return list.sort((a, b) => order[a.summary.primaryStatus] - order[b.summary.primaryStatus] || a.imovel.nome.localeCompare(b.imovel.nome));
     }, [enriched, filter, search]);
 
     if (loading) {
@@ -99,6 +118,8 @@ export default function PropertiesPage() {
         );
     }
 
+    const cdiRef = capitalSummary?.cdi_annual_rate ?? 13.65;
+
     return (
         <div className="page-shell">
             <header className="page-header">
@@ -110,10 +131,46 @@ export default function PropertiesPage() {
                     <h1>Meus Imóveis</h1>
                 </div>
 
-                <Link href="/properties/new" className="btn btn-primary">
-                    <Plus size={17} />
-                    Novo Imóvel
-                </Link>
+                <div className="header-actions">
+                    <div
+                        style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "0.2rem",
+                            padding: "0.2rem",
+                            background: "var(--bg-surface)",
+                            border: "1px solid var(--border-default)",
+                            borderRadius: "var(--radius-md)",
+                        }}
+                    >
+                        <button
+                            type="button"
+                            onClick={() => setViewYear((y) => y - 1)}
+                            className="btn btn-ghost btn-sm"
+                            aria-label="Ano anterior"
+                            style={{ padding: "0.35rem" }}
+                        >
+                            <ChevronLeft size={15} />
+                        </button>
+                        <span className="mono" style={{ fontSize: "0.82rem", fontWeight: 700, padding: "0 0.4rem" }}>
+                            {viewYear}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setViewYear((y) => y + 1)}
+                            className="btn btn-ghost btn-sm"
+                            aria-label="Próximo ano"
+                            style={{ padding: "0.35rem" }}
+                        >
+                            <ChevronRight size={15} />
+                        </button>
+                    </div>
+
+                    <Link href="/properties/new" className="btn btn-primary">
+                        <Plus size={17} />
+                        Novo Imóvel
+                    </Link>
+                </div>
             </header>
 
             {/* KPIs do Mês Atual */}
@@ -127,15 +184,15 @@ export default function PropertiesPage() {
                     <span className="kpi-value text-success">{formatBRL(kpis.received, { hide: hideValues })}</span>
                 </div>
                 <div className="kpi-card">
-                    <span className="kpi-label">Lucro Líquido</span>
-                    <span className={`kpi-value ${kpis.net < 0 ? "text-danger" : "text-primary"}`}>
-                        {formatBRL(kpis.net, { hide: hideValues })}
+                    <span className="kpi-label">Gastos no Mês</span>
+                    <span className={`kpi-value ${kpis.expenses > 0 ? "text-danger" : "text-secondary"}`}>
+                        {formatBRL(kpis.expenses, { hide: hideValues })}
                     </span>
                 </div>
                 <div className="kpi-card">
-                    <span className="kpi-label">Com Atraso</span>
-                    <span className={`kpi-value ${kpis.overdueProps > 0 ? "text-danger" : "text-success"}`}>
-                        {kpis.overdueProps}
+                    <span className="kpi-label">Lucro Líquido</span>
+                    <span className={`kpi-value ${kpis.net < 0 ? "text-danger" : "text-primary"}`}>
+                        {formatBRL(kpis.net, { hide: hideValues })}
                     </span>
                 </div>
             </section>
@@ -171,14 +228,14 @@ export default function PropertiesPage() {
                         onClick={() => setFilter("pendentes")}
                         className={`filter-pill ${filter === "pendentes" ? "filter-pill-active" : ""}`}
                     >
-                        Pendentes
+                        Pendentes ({kpis.pendingProps})
                     </button>
                     <button
                         type="button"
                         onClick={() => setFilter("em_dia")}
                         className={`filter-pill ${filter === "em_dia" ? "filter-pill-active" : ""}`}
                     >
-                        Em dia
+                        Em dia ({kpis.okProps})
                     </button>
                     <button
                         type="button"
@@ -232,6 +289,12 @@ export default function PropertiesPage() {
                             <span className="badge badge-success">Em dia</span>
                         );
 
+                        const capRate = calcularCapRate(Number(imovel.valor_aluguel), imovel.valor_mercado);
+                        const whatsUrl = getWhatsAppUrl(
+                            imovel.telefone,
+                            `Olá ${imovel.cliente_nome || ""}, tudo bem? Referente ao aluguel de ${imovel.nome} (${formatBRL(Number(imovel.valor_aluguel))}).`
+                        );
+
                         return (
                             <article key={imovel.id} className="card" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
@@ -258,6 +321,20 @@ export default function PropertiesPage() {
                                             <span className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
                                                 <Calendar size={13} /> Dia {imovel.dia_pagamento}
                                             </span>
+                                            {capRate && (
+                                                <span
+                                                    className="mono"
+                                                    style={{
+                                                        display: "inline-flex",
+                                                        alignItems: "center",
+                                                        gap: "0.25rem",
+                                                        color: capRate.annualCapRatePct >= cdiRef * 0.7 ? "var(--success)" : "var(--accent-hover)",
+                                                    }}
+                                                    title={`Cap Rate anual vs CDI ${cdiRef.toFixed(2)}%`}
+                                                >
+                                                    <TrendingUp size={12} /> {capRate.annualCapRatePct.toFixed(2).replace(".", ",")}% a.a.
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
                                     {statusBadge}
@@ -292,10 +369,10 @@ export default function PropertiesPage() {
                                     )}
                                 </div>
 
-                                {/* Timeline Anual 12 Meses */}
+                                {/* Timeline Anual 12 Meses Interativa */}
                                 <div>
                                     <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "0.4rem", fontWeight: 600 }}>
-                                        Histórico {nowBrt.year}
+                                        Histórico {viewYear} (clique em um mês)
                                     </div>
                                     <div
                                         style={{
@@ -330,10 +407,16 @@ export default function PropertiesPage() {
                                                             ? "var(--warning-border)"
                                                             : "var(--border-subtle)";
 
+                                            const statusLabel =
+                                                cell.status === "sem_registro"
+                                                    ? "SEM REGISTRO"
+                                                    : cell.status.toUpperCase();
+
                                             return (
-                                                <div
+                                                <Link
                                                     key={cell.ym}
-                                                    title={`${cell.label}/${nowBrt.year}: ${cell.status.toUpperCase()} (${formatBRL(cell.amount)})`}
+                                                    href={`/properties/${imovel.id}?month=${cell.ym}`}
+                                                    title={`${cell.label}/${viewYear}: ${statusLabel} (${formatBRL(cell.amount, { hide: hideValues })})`}
                                                     style={{
                                                         height: 28,
                                                         borderRadius: "0.4rem",
@@ -348,28 +431,42 @@ export default function PropertiesPage() {
                                                     }}
                                                 >
                                                     {cell.shortLetter}
-                                                </div>
+                                                </Link>
                                             );
                                         })}
                                     </div>
                                 </div>
 
-                                {/* 3 Ações Distintas */}
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "auto" }}>
                                     <Link href={`/properties/${imovel.id}`} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
                                         Gerenciar <ArrowUpRight size={14} />
                                     </Link>
-                                    <Link href={`/properties/${imovel.id}/edit`} className="btn btn-secondary btn-sm">
-                                        <Edit3 size={14} /> Editar
-                                    </Link>
+                                    {whatsUrl && (
+                                        <a
+                                            href={whatsUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="btn btn-secondary btn-sm"
+                                            title="Enviar mensagem no WhatsApp"
+                                        >
+                                            <MessageCircle size={14} />
+                                        </a>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => setExpenseTarget(imovel)}
                                         className="btn btn-secondary btn-sm"
-                                        title="Lançar gasto rápido"
+                                        title="Registrar gasto neste imóvel"
                                     >
                                         <Receipt size={14} /> + Gasto
                                     </button>
+                                    <Link
+                                        href={`/properties/${imovel.id}/edit`}
+                                        className="btn btn-secondary btn-sm"
+                                        title="Editar cadastro do imóvel"
+                                    >
+                                        <Edit3 size={14} />
+                                    </Link>
                                 </div>
                             </article>
                         );

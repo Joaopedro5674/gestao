@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Plus, Edit3, Trash2, Landmark, ShieldCheck } from "lucide-react";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/components/ToastProvider";
@@ -11,6 +11,7 @@ interface RulesTabProps {
     banks: CapitalBankItem[];
     rules: CapitalRuleItem[];
     onEditBank: (bank: CapitalBankItem) => void;
+    onEditRule: (rule: CapitalRuleItem) => void;
     onRequestDeleteBank: (bank: CapitalBankItem) => void;
     onRequestDeleteRule: (rule: CapitalRuleItem) => void;
     onSuccessRefresh: () => Promise<void>;
@@ -20,6 +21,7 @@ export default function RulesTab({
     banks,
     rules,
     onEditBank,
+    onEditRule,
     onRequestDeleteBank,
     onRequestDeleteRule,
     onSuccessRefresh,
@@ -39,6 +41,13 @@ export default function RulesTab({
     const [excessPct, setExcessPct] = useState("100");
     const [taxRegime, setTaxRegime] = useState<"STANDARD" | "NO_IOF" | "EXEMPT">("STANDARD");
     const [savingRule, setSavingRule] = useState(false);
+
+    // Mantém ruleBankId sempre sincronizado com bancos ativos
+    useEffect(() => {
+        if (!banks.some((b) => b.id === ruleBankId)) {
+            setRuleBankId(banks[0]?.id || "");
+        }
+    }, [banks, ruleBankId]);
 
     const handleCreateBank = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -71,6 +80,7 @@ export default function RulesTab({
         setSavingRule(true);
         try {
             const tierCap = parseCurrencyInput(tierCapRaw);
+            const parsedExcess = excessPct.trim() === "" ? 100 : Number(excessPct);
             const res = await authFetch("/api/capital/rules", {
                 method: "POST",
                 body: JSON.stringify({
@@ -78,7 +88,7 @@ export default function RulesTab({
                     product_name: productName.trim(),
                     indexer_percentage: Number(cdiPct) || 100,
                     tier_cap_limit: tierCap > 0 ? tierCap : null,
-                    tier_secondary_percentage: tierCap > 0 ? Number(excessPct) || 100 : null,
+                    tier_secondary_percentage: tierCap > 0 ? (Number.isFinite(parsedExcess) ? parsedExcess : 100) : null,
                     tax_regime: taxRegime,
                 }),
             });
@@ -139,7 +149,7 @@ export default function RulesTab({
                             <label htmlFor="rule-bank" className="label">Instituição *</label>
                             <select
                                 id="rule-bank"
-                                value={ruleBankId || banks[0]?.id || ""}
+                                value={ruleBankId}
                                 onChange={(e) => setRuleBankId(e.target.value)}
                                 className="select"
                             >
@@ -196,7 +206,7 @@ export default function RulesTab({
                                 id="rule-exc"
                                 type="number"
                                 step="0.5"
-                                min="1"
+                                min="0"
                                 value={excessPct}
                                 onChange={(e) => setExcessPct(e.target.value)}
                                 className="input mono"
@@ -267,6 +277,7 @@ export default function RulesTab({
                                                 type="button"
                                                 onClick={() => onRequestDeleteBank(bank)}
                                                 className="btn btn-danger-outline btn-sm"
+                                                aria-label={`Remover ${bank.name}`}
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -295,9 +306,9 @@ export default function RulesTab({
                                                             {rule.product?.name || "Produto"}
                                                         </span>
                                                         <span className="badge badge-accent mono">{rule.indexer_percentage}% CDI</span>
-                                                        {rule.tier_cap_limit && (
+                                                        {rule.tier_cap_limit != null && Number(rule.tier_cap_limit) > 0 && (
                                                             <span className="badge badge-violet mono">
-                                                                Até {formatBRL(Number(rule.tier_cap_limit))} → {rule.tier_secondary_percentage || 100}%
+                                                                Até {formatBRL(Number(rule.tier_cap_limit))} → {rule.tier_secondary_percentage ?? 100}%
                                                             </span>
                                                         )}
                                                         <span className={`badge ${rule.tax_regime === "EXEMPT" ? "badge-success" : rule.tax_regime === "NO_IOF" ? "badge-info" : "badge-neutral"}`}>
@@ -310,15 +321,26 @@ export default function RulesTab({
                                                         </span>
                                                     </div>
 
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => onRequestDeleteRule(rule)}
-                                                        className="btn btn-ghost btn-sm"
-                                                        aria-label="Excluir produto"
-                                                        style={{ color: "var(--danger)", padding: "0.3rem" }}
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
+                                                    <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onEditRule(rule)}
+                                                            className="btn btn-ghost btn-sm"
+                                                            aria-label="Editar produto"
+                                                            style={{ padding: "0.3rem 0.45rem" }}
+                                                        >
+                                                            <Edit3 size={13} />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onRequestDeleteRule(rule)}
+                                                            className="btn btn-ghost btn-sm"
+                                                            aria-label="Excluir produto"
+                                                            style={{ color: "var(--danger)", padding: "0.3rem" }}
+                                                        >
+                                                            <Trash2 size={14} />
+                                                        </button>
+                                                    </div>
                                                 </div>
                                             ))}
                                         </div>

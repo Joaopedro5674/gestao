@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useEffect, useId, useSyncExternalStore } from "react";
+import React, { useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import styles from "./Modal.module.css";
 
 const emptySubscribe = () => () => {};
+let openModalCount = 0;
 
 interface ModalProps {
     isOpen: boolean;
@@ -34,23 +35,57 @@ export default function Modal({
         () => false
     );
     const titleId = useId();
+    const dialogRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
         if (!isOpen) return;
 
-        const prevOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
+        const previouslyFocused = document.activeElement as HTMLElement | null;
+        openModalCount += 1;
+        if (openModalCount === 1) {
+            document.body.style.overflow = "hidden";
+        }
+
+        // Move foco inicial para dentro do modal para acessibilidade
+        const focusTimer = setTimeout(() => {
+            const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(
+                'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            );
+            firstFocusable?.focus();
+        }, 20);
 
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === "Escape" && !disableBackdropClose) {
                 onClose();
+                return;
+            }
+            // Focus trap simples dentro do diálogo
+            if (e.key === "Tab" && dialogRef.current) {
+                const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                );
+                if (focusables.length === 0) return;
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                } else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
             }
         };
 
         window.addEventListener("keydown", handleKeyDown);
         return () => {
-            document.body.style.overflow = prevOverflow;
+            clearTimeout(focusTimer);
+            openModalCount = Math.max(0, openModalCount - 1);
+            if (openModalCount === 0) {
+                document.body.style.overflow = "";
+            }
             window.removeEventListener("keydown", handleKeyDown);
+            previouslyFocused?.focus?.();
         };
     }, [isOpen, onClose, disableBackdropClose]);
 
@@ -66,6 +101,7 @@ export default function Modal({
             }}
         >
             <div
+                ref={dialogRef}
                 className={`${styles.dialog} ${styles[size]}`}
                 role="dialog"
                 aria-modal="true"
@@ -80,9 +116,13 @@ export default function Modal({
                     </div>
                     <button
                         type="button"
-                        onClick={onClose}
+                        onClick={() => {
+                            if (!disableBackdropClose) onClose();
+                        }}
+                        disabled={disableBackdropClose}
                         className={styles.closeBtn}
                         aria-label="Fechar janela"
+                        style={disableBackdropClose ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
                     >
                         <X size={18} />
                     </button>

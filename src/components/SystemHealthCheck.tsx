@@ -7,17 +7,25 @@ import { useAuth } from "@/context/AuthContext";
 
 /**
  * Executa verificação única por sessão autenticada: se o último cron tiver mais de 26h,
- * dispara keep-alive autenticado (sem race condition e sem requisições anônimas).
+ * dispara keep-alive autenticado.
+ * CORRIGIDO (StrictMode): marca hasCheckedRef apenas quando o timer realmente dispara.
  */
 export default function SystemHealthCheck() {
     const { user } = useAuth();
-    const hasCheckedRef = useRef(false);
+    const checkedUserIdRef = useRef<string | null>(null);
 
     useEffect(() => {
-        if (!user || hasCheckedRef.current) return;
-        hasCheckedRef.current = true;
+        if (!user) {
+            checkedUserIdRef.current = null;
+            return;
+        }
+        if (checkedUserIdRef.current === user.id) return;
 
+        let cancelled = false;
         const timer = setTimeout(async () => {
+            if (cancelled) return;
+            checkedUserIdRef.current = user.id;
+
             try {
                 const { data, error } = await supabase
                     .from("cron_logs")
@@ -26,20 +34,28 @@ export default function SystemHealthCheck() {
                     .limit(1)
                     .maybeSingle();
 
-                if (error) return;
+                if (error || cancelled) return;
 
                 const lastExec = data?.executed_at ? new Date(data.executed_at).getTime() : 0;
-                const hoursSince = (Date.now() - lastExec) / (1000 * 60 * 60);
+                const hoursSince = Number.isFinite(lastExec) && lastExec > 0
+                    ? (Date.now() - lastExec) / (1000 * 60 * 60)
+                    : Infinity;
 
-                if (!lastExec || hoursSince > 26) {
-                    await authFetch("/api/cron/keep-alive?type=fallback");
+                if (hoursSince > 26) {
+                    const res = await authFetch("/api/cron/keep-alive?type=fallback");
+                    if (res.ok && typeof window !== "undefined") {
+                        window.dispatchEvent(new CustomEvent("gestao:cron-updated"));
+                    }
                 }
             } catch {
                 // Silent background safeguard
             }
         }, 4000);
 
-        return () => clearTimeout(timer);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
     }, [user]);
 
     return null;

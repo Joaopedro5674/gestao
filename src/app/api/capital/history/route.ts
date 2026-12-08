@@ -3,28 +3,36 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { requireAuthenticatedUser } from '@/lib/apiAuth';
 import { buildUserScopeOr } from '@/services/capitalService';
 import { RoundingEngine } from '@/engine/roundingEngine';
+import { addDaysYmd, getTodayBRT } from '@/utils/dateBrt';
 
 export async function GET(request: Request) {
     const auth = await requireAuthenticatedUser(request);
     if (auth.errorResponse) return auth.errorResponse;
 
     try {
-        const { data: userLots } = await supabaseAdmin
+        const { searchParams } = new URL(request.url);
+        const daysParam = Math.min(365, Math.max(7, Number(searchParams.get('days') || 90)));
+        const cutoffDate = addDaysYmd(getTodayBRT(), -daysParam);
+
+        const { data: userLots, error: lotsErr } = await supabaseAdmin
             .from('investment_lots')
             .select('id')
             .or(buildUserScopeOr(auth.user.id));
+
+        if (lotsErr) throw lotsErr;
 
         const lotIds = (userLots || []).map((l) => l.id);
         if (lotIds.length === 0) {
             return NextResponse.json({ history: [] });
         }
 
+        // CORRIGIDO P1: consulta por janela de datas (evita truncar o último dia em .limit(400) gerando queda falsa)
         const { data: snapshots, error } = await supabaseAdmin
             .from('daily_snapshots')
             .select('*')
             .in('lot_id', lotIds)
-            .order('snapshot_date', { ascending: false })
-            .limit(400);
+            .gte('snapshot_date', cutoffDate)
+            .order('snapshot_date', { ascending: false });
 
         if (error) throw error;
 
@@ -66,7 +74,7 @@ export async function GET(request: Request) {
         }
 
         const history = Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
-        return NextResponse.json({ history });
+        return NextResponse.json({ history }, { headers: { 'Cache-Control': 'no-store' } });
     } catch (err) {
         console.error('Error in GET /api/capital/history:', err);
         return NextResponse.json({ error: 'Falha ao carregar histórico de snapshots.' }, { status: 500 });

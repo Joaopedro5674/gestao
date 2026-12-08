@@ -15,22 +15,38 @@ import {
     Eye,
     EyeOff,
     FileCheck,
+    Zap,
+    ArrowDownCircle,
+    MessageCircle,
+    ArrowUpDown,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import ConfirmationModal from "@/components/ConfirmationModal";
 import NisCalendarModal from "@/components/NisCalendarModal";
 import LoanCalculatorModal from "@/components/LoanCalculatorModal";
 import { formatDateBR, getTodayBRT } from "@/utils/dateBrt";
-import { formatBRL, roundMoney } from "@/utils/formatters";
-import { getLoanStatusSummary } from "@/utils/loanEngine";
+import { formatBRL, getWhatsAppUrl, normalizeSearch, roundMoney } from "@/utils/formatters";
+import { getLoanStatusSummary, getNisPayDay } from "@/utils/loanEngine";
 import type { Emprestimo } from "@/types";
 
-type LoanFilter = "todos" | "ativos" | "vencidos" | "comum" | "mensal" | "cartao" | "pagos";
+type LoanFilter =
+    | "todos"
+    | "ativos"
+    | "vencidos"
+    | "comum"
+    | "antecipado"
+    | "mensal"
+    | "cartao"
+    | "cheques"
+    | "pagos";
+
+type LoanSort = "vencimento" | "maior_saldo" | "az" | "recentes";
 
 export default function LoansPage() {
     const {
         emprestimos,
         emprestimosMeses,
+        emprestimosAmortizacoes,
         nisCalendar,
         loading,
         hideValues,
@@ -40,55 +56,80 @@ export default function LoansPage() {
     const todayStr = getTodayBRT();
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState<LoanFilter>("ativos");
+    const [sortBy, setSortBy] = useState<LoanSort>("vencimento");
     const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
     const [finishTarget, setFinishTarget] = useState<Emprestimo | null>(null);
     const [nisOpen, setNisOpen] = useState(false);
     const [calcOpen, setCalcOpen] = useState(false);
 
     const enriched = useMemo(() => {
-        return emprestimos
-            .map((emp) => ({
+        return emprestimos.map((emp) => ({
+            emp,
+            summary: getLoanStatusSummary(
                 emp,
-                summary: getLoanStatusSummary(emp, emprestimosMeses, nisCalendar, todayStr),
-            }))
-            .sort((a, b) => {
-                if (a.summary.isPaid !== b.summary.isPaid) return a.summary.isPaid ? 1 : -1;
-                if (a.summary.isOverdue !== b.summary.isOverdue) return a.summary.isOverdue ? -1 : 1;
-                return (a.summary.nextDueDateStr || a.emp.data_fim).localeCompare(
-                    b.summary.nextDueDateStr || b.emp.data_fim
-                );
-            });
-    }, [emprestimos, emprestimosMeses, nisCalendar, todayStr]);
+                emprestimosMeses,
+                nisCalendar,
+                todayStr,
+                emprestimosAmortizacoes
+            ),
+        }));
+    }, [emprestimos, emprestimosMeses, emprestimosAmortizacoes, nisCalendar, todayStr]);
 
     const kpis = useMemo(() => {
         const actives = enriched.filter((x) => !x.summary.isPaid);
         return {
-            principalOnStreet: roundMoney(actives.reduce((a, x) => a + Number(x.emp.valor_emprestado), 0)),
+            principalOnStreet: roundMoney(actives.reduce((a, x) => a + x.summary.principalRestante, 0)),
+            totalRemaining: roundMoney(actives.reduce((a, x) => a + x.summary.remainingAmount, 0)),
             expectedProfit: roundMoney(actives.reduce((a, x) => a + x.summary.profitAmount, 0)),
-            alreadyReceived: roundMoney(actives.reduce((a, x) => a + x.summary.paidAmount, 0)),
             overdueCount: actives.filter((x) => x.summary.isOverdue).length,
             activeCount: actives.length,
             paidCount: enriched.length - actives.length,
+            chequeCount: enriched.filter((x) => Boolean(x.emp.numero_cheque)).length,
+            antecipadoCount: actives.filter((x) => Boolean(x.emp.juros_antecipados)).length,
         };
     }, [enriched]);
 
     const filtered = useMemo(() => {
-        const q = search.trim().toLowerCase();
-        return enriched.filter(({ emp, summary }) => {
+        const q = normalizeSearch(search);
+        const list = enriched.filter(({ emp, summary }) => {
             if (filter === "ativos" && summary.isPaid) return false;
             if (filter === "pagos" && !summary.isPaid) return false;
             if (filter === "vencidos" && !summary.isOverdue) return false;
             if (filter === "cartao" && emp.tipo !== "cartao") return false;
-            if (filter === "comum" && (emp.tipo === "cartao" || emp.cobranca_mensal)) return false;
+            if (filter === "comum" && (emp.tipo === "cartao" || emp.cobranca_mensal || emp.juros_antecipados)) return false;
+            if (filter === "antecipado" && !emp.juros_antecipados) return false;
             if (filter === "mensal" && (emp.tipo === "cartao" || !emp.cobranca_mensal)) return false;
+            if (filter === "cheques" && !emp.numero_cheque) return false;
 
             if (q) {
-                const hay = `${emp.cliente_nome} ${emp.telefone || ""} ${emp.numero_cheque || ""} ${emp.observacoes || ""}`.toLowerCase();
+                const hay = normalizeSearch(
+                    `${emp.cliente_nome} ${emp.telefone || ""} ${emp.numero_cheque || ""} ${emp.observacoes || ""}`
+                );
                 if (!hay.includes(q)) return false;
             }
             return true;
         });
-    }, [enriched, filter, search]);
+
+        return list.sort((a, b) => {
+            if (sortBy === "az") {
+                return a.emp.cliente_nome.localeCompare(b.emp.cliente_nome, "pt-BR");
+            }
+            if (sortBy === "maior_saldo") {
+                const valA = a.summary.isPaid ? a.summary.totalContractAmount : a.summary.remainingAmount;
+                const valB = b.summary.isPaid ? b.summary.totalContractAmount : b.summary.remainingAmount;
+                return valB - valA;
+            }
+            if (sortBy === "recentes") {
+                return (b.emp.created_at || b.emp.data_inicio).localeCompare(a.emp.created_at || a.emp.data_inicio);
+            }
+            // Padrão: vencimento (ativos vencidos primeiro → próximo vencimento)
+            if (a.summary.isPaid !== b.summary.isPaid) return a.summary.isPaid ? 1 : -1;
+            if (a.summary.isOverdue !== b.summary.isOverdue) return a.summary.isOverdue ? -1 : 1;
+            return (a.summary.nextDueDateStr || a.emp.data_fim).localeCompare(
+                b.summary.nextDueDateStr || b.emp.data_fim
+            );
+        });
+    }, [enriched, filter, search, sortBy]);
 
     if (loading) {
         return (
@@ -141,16 +182,16 @@ export default function LoansPage() {
             {/* KPIs */}
             <section className="grid-kpi">
                 <div className="kpi-card">
-                    <span className="kpi-label">Capital na Rua</span>
+                    <span className="kpi-label">Capital na Rua (Principal)</span>
                     <span className="kpi-value">{formatBRL(kpis.principalOnStreet, { hide: hideValues })}</span>
                 </div>
                 <div className="kpi-card">
-                    <span className="kpi-label">Lucro Contratado</span>
-                    <span className="kpi-value text-success">{formatBRL(kpis.expectedProfit, { hide: hideValues })}</span>
+                    <span className="kpi-label">Saldo Total a Receber</span>
+                    <span className="kpi-value text-info">{formatBRL(kpis.totalRemaining, { hide: hideValues })}</span>
                 </div>
                 <div className="kpi-card">
-                    <span className="kpi-label">Já Recebido (Ativos)</span>
-                    <span className="kpi-value text-info">{formatBRL(kpis.alreadyReceived, { hide: hideValues })}</span>
+                    <span className="kpi-label">Lucro Contratado (Ativos)</span>
+                    <span className="kpi-value text-success">{formatBRL(kpis.expectedProfit, { hide: hideValues })}</span>
                 </div>
                 <div className="kpi-card">
                     <span className="kpi-label">Contratos Vencidos</span>
@@ -160,7 +201,7 @@ export default function LoansPage() {
                 </div>
             </section>
 
-            {/* Filtros & Busca */}
+            {/* Filtros, Ordenação & Busca */}
             <div
                 style={{
                     display: "flex",
@@ -176,9 +217,11 @@ export default function LoansPage() {
                         [
                             ["ativos", `Ativos (${kpis.activeCount})`],
                             ["vencidos", `Vencidos (${kpis.overdueCount})`],
-                            ["comum", "Comum"],
                             ["mensal", "Juros Mensais"],
+                            ["antecipado", `Antecipados (${kpis.antecipadoCount})`],
+                            ["comum", "Pag. Único"],
                             ["cartao", "Cartão NIS"],
+                            ...(kpis.chequeCount > 0 ? ([["cheques", `Cheques (${kpis.chequeCount})`]] as [LoanFilter, string][]) : []),
                             ["pagos", `Quitados (${kpis.paidCount})`],
                             ["todos", "Todos"],
                         ] as [LoanFilter, string][]
@@ -194,15 +237,33 @@ export default function LoansPage() {
                     ))}
                 </div>
 
-                <div className="search-wrap" style={{ maxWidth: 280 }}>
-                    <Search size={15} className="search-icon" />
-                    <input
-                        type="text"
-                        placeholder="Nome, telefone, cheque ou obs..."
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        className="search-input"
-                    />
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                        <ArrowUpDown size={14} className="text-muted" />
+                        <select
+                            aria-label="Ordenar contratos"
+                            value={sortBy}
+                            onChange={(e) => setSortBy(e.target.value as LoanSort)}
+                            className="select"
+                            style={{ width: "auto", padding: "0.42rem 0.7rem", fontSize: "0.8rem" }}
+                        >
+                            <option value="vencimento">Próx. Vencimento</option>
+                            <option value="maior_saldo">Maior Saldo</option>
+                            <option value="az">Nome (A–Z)</option>
+                            <option value="recentes">Mais Recentes</option>
+                        </select>
+                    </div>
+
+                    <div className="search-wrap" style={{ maxWidth: 260 }}>
+                        <Search size={15} className="search-icon" />
+                        <input
+                            type="text"
+                            placeholder="Nome, telefone, cheque..."
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            className="search-input"
+                        />
+                    </div>
                 </div>
             </div>
 
@@ -223,19 +284,32 @@ export default function LoansPage() {
                 <div className="grid-2">
                     {filtered.map(({ emp, summary }) => {
                         const isCartao = emp.tipo === "cartao";
-                        const showPass = Boolean(revealedPasswords[emp.id]);
+                        const isAntecipado = Boolean(!isCartao && emp.juros_antecipados);
+                        const showPass = Boolean(revealedPasswords[emp.id]) && !hideValues;
+
                         const modalityLabel = isCartao
                             ? `Cartão · NIS ${emp.cartao_final_nis}`
-                            : emp.cobranca_mensal
-                                ? "Juros Mensais"
-                                : "Pagamento Único";
+                            : isAntecipado
+                                ? "Juros Antecipados"
+                                : emp.cobranca_mensal
+                                    ? "Juros Mensais"
+                                    : "Pagamento Único";
 
-                        const progressPct =
-                            summary.totalInstallmentsCount > 0
-                                ? Math.round((summary.paidInstallmentsCount / summary.totalInstallmentsCount) * 100)
+                        // Progresso monetário consistente com a página de detalhes
+                        const moneyProgressPct =
+                            summary.totalContractAmount > 0
+                                ? Math.min(100, Math.round((summary.paidAmount / summary.totalContractAmount) * 100))
                                 : summary.isPaid
                                     ? 100
                                     : 0;
+
+                        const waChargeUrl =
+                            summary.isOverdue && emp.telefone
+                                ? getWhatsAppUrl(
+                                      emp.telefone,
+                                      `Olá ${emp.cliente_nome}, tudo bem? Passando para lembrar do nosso contrato com vencimento em ${formatDateBR(summary.nextDueDateStr || emp.data_fim)} (saldo atual ${formatBRL(summary.remainingAmount)}).`
+                                  )
+                                : null;
 
                         return (
                             <article
@@ -244,7 +318,7 @@ export default function LoansPage() {
                                 style={{
                                     display: "flex",
                                     flexDirection: "column",
-                                    gap: "0.9rem",
+                                    gap: "0.85rem",
                                     borderColor: summary.isOverdue
                                         ? "var(--danger-border)"
                                         : summary.isPaid
@@ -260,8 +334,17 @@ export default function LoansPage() {
                                         >
                                             {emp.cliente_nome}
                                         </Link>
-                                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.35rem" }}>
-                                            <span className={`badge ${isCartao ? "badge-violet" : "badge-neutral"}`}>
+                                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", marginTop: "0.35rem" }}>
+                                            <span
+                                                className={`badge ${
+                                                    isCartao
+                                                        ? "badge-violet"
+                                                        : isAntecipado
+                                                            ? "badge-warning"
+                                                            : "badge-neutral"
+                                                }`}
+                                            >
+                                                {isAntecipado && <Zap size={11} />}
                                                 {modalityLabel}
                                             </span>
                                             <span
@@ -277,10 +360,15 @@ export default function LoansPage() {
                                                     ? "Quitado"
                                                     : summary.isOverdue
                                                         ? summary.overdueInstallmentsCount > 0
-                                                            ? `${summary.overdueInstallmentsCount} Parcela(s) Atrasada(s)`
-                                                            : "Vencido"
+                                                            ? `${summary.overdueInstallmentsCount} Parcela(s) · ${summary.daysOverdue}d`
+                                                            : `Vencido há ${summary.daysOverdue}d`
                                                         : "Em Dia"}
                                             </span>
+                                            {summary.totalAmortizado > 0 && (
+                                                <span className="badge badge-info mono">
+                                                    <ArrowDownCircle size={11} /> Abatido {formatBRL(summary.totalAmortizado, { hide: hideValues })}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
 
@@ -301,15 +389,22 @@ export default function LoansPage() {
                                 >
                                     <div>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
-                                            Emprestado
+                                            {isAntecipado ? "Entregue Líq." : summary.totalAmortizado > 0 ? "Saldo Principal" : "Emprestado"}
                                         </div>
                                         <div className="mono" style={{ fontWeight: 700, fontSize: "0.94rem" }}>
-                                            {formatBRL(Number(emp.valor_emprestado), { hide: hideValues })}
+                                            {formatBRL(
+                                                isAntecipado
+                                                    ? summary.valorLiquidoEntregue
+                                                    : summary.totalAmortizado > 0 && !summary.isPaid
+                                                        ? summary.principalRestante
+                                                        : Number(emp.valor_emprestado),
+                                                { hide: hideValues }
+                                            )}
                                         </div>
                                     </div>
                                     <div>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
-                                            Lucro
+                                            {isAntecipado ? "Lucro Retido" : "Lucro"}
                                         </div>
                                         <div
                                             className={`mono ${summary.profitAmount < 0 ? "text-danger" : "text-success"}`}
@@ -320,7 +415,7 @@ export default function LoansPage() {
                                     </div>
                                     <div>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
-                                            {summary.isPaid ? "Total Pago" : "Restante"}
+                                            {summary.isPaid ? "Total Recebido" : "Restante"}
                                         </div>
                                         <div className="mono text-primary" style={{ fontWeight: 800, fontSize: "0.94rem" }}>
                                             {formatBRL(summary.isPaid ? summary.totalContractAmount : summary.remainingAmount, { hide: hideValues })}
@@ -328,7 +423,7 @@ export default function LoansPage() {
                                     </div>
                                 </div>
 
-                                {/* Infos de Cartão ou Cheque */}
+                                {/* Infos de Cartão */}
                                 {isCartao && (
                                     <div
                                         style={{
@@ -349,21 +444,24 @@ export default function LoansPage() {
                                             <strong className="mono">
                                                 {formatBRL(Number(emp.cartao_valor_retirada || 0), { hide: hideValues })}
                                             </strong>{" "}
-                                            × {emp.cartao_quantidade_meses}m
+                                            × {emp.cartao_quantidade_meses}m (Dia {getNisPayDay(emp.cartao_final_nis ?? 1, nisCalendar)})
                                         </span>
                                         {emp.cartao_senha && (
                                             <button
                                                 type="button"
+                                                disabled={hideValues}
                                                 onClick={() =>
                                                     setRevealedPasswords((prev) => ({ ...prev, [emp.id]: !prev[emp.id] }))
                                                 }
+                                                title={hideValues ? "Desative o modo privado para revelar a senha" : "Mostrar/ocultar senha"}
                                                 style={{
                                                     display: "inline-flex",
                                                     alignItems: "center",
                                                     gap: "0.35rem",
                                                     color: "var(--violet)",
                                                     fontWeight: 700,
-                                                    cursor: "pointer",
+                                                    cursor: hideValues ? "not-allowed" : "pointer",
+                                                    opacity: hideValues ? 0.55 : 1,
                                                 }}
                                             >
                                                 <span className="mono">{showPass ? emp.cartao_senha : "••••"}</span>
@@ -374,47 +472,88 @@ export default function LoansPage() {
                                 )}
 
                                 {(emp.numero_cheque || emp.observacoes) && (
-                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", fontSize: "0.78rem", color: "var(--text-secondary)" }}>
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", alignItems: "center", fontSize: "0.78rem", color: "var(--text-secondary)" }}>
                                         {emp.numero_cheque && (
                                             <span className="badge badge-neutral mono">
                                                 <FileCheck size={12} /> Cheque #{emp.numero_cheque}
                                             </span>
                                         )}
-                                        {emp.observacoes && <span>{emp.observacoes}</span>}
+                                        {emp.observacoes && (
+                                            <span
+                                                style={{
+                                                    display: "-webkit-box",
+                                                    WebkitLineClamp: 2,
+                                                    WebkitBoxOrient: "vertical",
+                                                    overflow: "hidden",
+                                                }}
+                                                title={emp.observacoes}
+                                            >
+                                                {emp.observacoes}
+                                            </span>
+                                        )}
                                     </div>
                                 )}
 
-                                {/* Progresso de Parcelas */}
-                                {summary.totalInstallmentsCount > 0 && (
+                                {/* Progresso monetário + Parcelas */}
+                                {(summary.totalInstallmentsCount > 0 || summary.totalAmortizado > 0) && (
                                     <div>
                                         <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.74rem", marginBottom: "0.3rem" }}>
                                             <span className="text-secondary">
-                                                Parcelas: <strong className="mono text-primary">{summary.paidInstallmentsCount}/{summary.totalInstallmentsCount}</strong>
+                                                {summary.totalInstallmentsCount > 0 ? (
+                                                    <>
+                                                        Parcelas:{" "}
+                                                        <strong className="mono text-primary">
+                                                            {summary.paidInstallmentsCount}/{summary.totalInstallmentsCount}
+                                                        </strong>
+                                                    </>
+                                                ) : (
+                                                    "Amortização do Contrato"
+                                                )}
                                             </span>
-                                            <span className="mono text-muted">{progressPct}%</span>
+                                            <span className="mono text-muted">{moneyProgressPct}% recebido</span>
                                         </div>
                                         <div className="progress-bar">
-                                            <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+                                            <div className="progress-fill" style={{ width: `${moneyProgressPct}%` }} />
                                         </div>
                                     </div>
                                 )}
 
                                 {/* Datas */}
-                                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.4rem", fontSize: "0.76rem", color: "var(--text-muted)" }}>
                                     <span>Início: <span className="mono">{formatDateBR(emp.data_inicio)}</span></span>
                                     <span>
-                                        {summary.isPaid ? "Quitado em:" : "Vencimento:"}{" "}
-                                        <span className="mono text-secondary">
-                                            {formatDateBR(summary.isPaid ? emp.data_pagamento : emp.data_fim)}
+                                        {summary.isPaid
+                                            ? "Quitado em:"
+                                            : summary.nextDueDateStr && summary.nextDueDateStr !== emp.data_fim.slice(0, 10)
+                                                ? "Próx. Venc.:"
+                                                : "Vencimento:"}{" "}
+                                        <span className={`mono ${summary.isOverdue ? "text-danger" : "text-secondary"}`} style={{ fontWeight: summary.isOverdue ? 700 : 500 }}>
+                                            {formatDateBR(
+                                                summary.isPaid
+                                                    ? emp.data_pagamento
+                                                    : summary.nextDueDateStr || emp.data_fim
+                                            )}
                                         </span>
                                     </span>
                                 </div>
 
                                 {/* Ações */}
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "auto" }}>
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", marginTop: "auto" }}>
                                     <Link href={`/loans/${emp.id}`} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
                                         Detalhes <ArrowUpRight size={14} />
                                     </Link>
+                                    {waChargeUrl && (
+                                        <a
+                                            href={waChargeUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="btn btn-secondary btn-sm"
+                                            title="Enviar cobrança no WhatsApp"
+                                            style={{ color: "var(--success)" }}
+                                        >
+                                            <MessageCircle size={14} /> Cobrar
+                                        </a>
+                                    )}
                                     {!summary.isPaid && (
                                         <>
                                             <Link href={`/loans/${emp.id}/edit`} className="btn btn-secondary btn-sm">

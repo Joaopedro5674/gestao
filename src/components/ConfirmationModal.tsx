@@ -9,10 +9,12 @@ interface ConfirmationModalProps {
     onClose: () => void;
     onConfirm: () => void | Promise<void>;
     title: string;
-    description: string;
+    message?: string;
+    description?: string;
     confirmText?: string;
     cancelText?: string;
-    type?: "success" | "warning" | "danger" | "info";
+    variant?: "primary" | "success" | "danger" | "warning";
+    type?: "primary" | "success" | "danger" | "warning";
     isLoading?: boolean;
 }
 
@@ -21,29 +23,46 @@ export default function ConfirmationModal({
     onClose,
     onConfirm,
     title,
+    message,
     description,
     confirmText = "Confirmar",
     cancelText = "Cancelar",
-    type = "success",
+    variant,
+    type,
     isLoading = false,
 }: ConfirmationModalProps) {
-    const btnClass =
-        type === "danger"
-            ? "btn btn-danger"
-            : type === "warning"
-                ? "btn btn-warning"
-                : type === "info"
-                    ? "btn btn-primary"
-                    : "btn btn-success";
+    const effectiveVariant = variant ?? type ?? "primary";
+    const effectiveMessage = message ?? description ?? "";
+    const confirmBtnClass =
+        effectiveVariant === "danger"
+            ? "btn-danger"
+            : effectiveVariant === "success"
+                ? "btn-success"
+                : "btn-primary";
 
-    const badgeClass =
-        type === "danger"
-            ? "badge-danger"
-            : type === "warning"
-                ? "badge-warning"
-                : type === "info"
-                    ? "badge-info"
-                    : "badge-success";
+    const Icon =
+        effectiveVariant === "danger" || effectiveVariant === "warning"
+            ? AlertTriangle
+            : effectiveVariant === "success"
+                ? CheckCircle2
+                : Info;
+
+    const iconColor =
+        effectiveVariant === "danger"
+            ? "var(--danger)"
+            : effectiveVariant === "warning"
+                ? "var(--warning)"
+                : effectiveVariant === "success"
+                    ? "var(--success)"
+                    : "var(--accent-primary-hover)";
+
+    const handleConfirm = async () => {
+        try {
+            await onConfirm();
+        } catch {
+            // Erros já tratados e exibidos via toast pelo caller/AppContext
+        }
+    };
 
     return (
         <Modal
@@ -59,8 +78,8 @@ export default function ConfirmationModal({
                     </button>
                     <button
                         type="button"
-                        onClick={() => void onConfirm()}
-                        className={btnClass}
+                        onClick={() => void handleConfirm()}
+                        className={`btn ${confirmBtnClass}`}
                         disabled={isLoading}
                     >
                         {isLoading ? "Processando..." : confirmText}
@@ -68,22 +87,24 @@ export default function ConfirmationModal({
                 </>
             }
         >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "0.9rem" }}>
+            <div style={{ display: "flex", gap: "0.85rem", alignItems: "flex-start" }}>
                 <div
-                    className={`badge ${badgeClass}`}
-                    style={{ width: 42, height: 42, borderRadius: "0.8rem", justifyContent: "center", flexShrink: 0, padding: 0 }}
+                    style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "0.75rem",
+                        background: "rgba(255,255,255,0.04)",
+                        border: "1px solid var(--border-subtle)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: iconColor,
+                        flexShrink: 0,
+                    }}
                 >
-                    {type === "danger" || type === "warning" ? (
-                        <AlertTriangle size={20} />
-                    ) : type === "info" ? (
-                        <Info size={20} />
-                    ) : (
-                        <CheckCircle2 size={20} />
-                    )}
+                    <Icon size={20} />
                 </div>
-                <p style={{ color: "var(--text-secondary)", fontSize: "0.92rem", lineHeight: 1.55, marginTop: "0.15rem" }}>
-                    {description}
-                </p>
+                <p style={{ fontSize: "0.9rem", color: "var(--text-secondary)", lineHeight: 1.55 }}>{effectiveMessage}</p>
             </div>
         </Modal>
     );

@@ -25,6 +25,7 @@ export const metadata: Metadata = {
     description: "Controle integrado de imóveis, empréstimos e capital em renda fixa.",
     manifest: "/manifest.json",
     icons: {
+        icon: "/icons/icon-192.png",
         apple: "/icons/icon-192.png",
     },
     appleWebApp: {

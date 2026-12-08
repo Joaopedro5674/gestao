@@ -1,26 +1,54 @@
 "use client";
 
 import React, { useState } from "react";
-import { supabase } from "@/lib/supabaseClient";
-import { ShieldCheck, Lock, Mail, Eye, EyeOff, ArrowRight, KeyRound } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
+import { useAuth } from "@/context/AuthContext";
+import { ShieldCheck, Lock, Mail, Eye, EyeOff, ArrowRight, KeyRound, CheckCircle2, AlertTriangle } from "lucide-react";
 
 export default function AuthPage() {
+    const router = useRouter();
+    const { isPasswordRecovery, clearPasswordRecovery } = useAuth();
+
     const [mode, setMode] = useState<"login" | "recovery">("login");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [newPassword, setNewPassword] = useState("");
+    const [confirmPassword, setConfirmPassword] = useState("");
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [message, setMessage] = useState<string | null>(null);
+
+    const activeMode: "login" | "recovery" | "reset" = isPasswordRecovery ? "reset" : mode;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
         setError(null);
         setMessage(null);
+        let didLoginSuccess = false;
 
         try {
-            if (mode === "recovery") {
+            if (activeMode === "reset") {
+                if (newPassword.length < 6) {
+                    setError("A nova senha deve ter pelo menos 6 caracteres.");
+                    return;
+                }
+                if (newPassword !== confirmPassword) {
+                    setError("As senhas não conferem.");
+                    return;
+                }
+                const { error: updErr } = await supabase.auth.updateUser({ password: newPassword });
+                if (updErr) throw updErr;
+                setMessage("Senha atualizada com sucesso! Redirecionando...");
+                clearPasswordRecovery();
+                didLoginSuccess = true;
+                setTimeout(() => router.replace("/"), 900);
+                return;
+            }
+
+            if (activeMode === "recovery") {
                 const { error: recErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
                     redirectTo: typeof window !== "undefined" ? `${window.location.origin}/auth` : undefined,
                 });
@@ -34,7 +62,7 @@ export default function AuthPage() {
                 password,
             });
             if (signInErr) throw signInErr;
-            // O AuthContext redireciona automaticamente para "/" após atualizar a sessão
+            didLoginSuccess = true;
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : "Falha na autenticação.";
             if (/Invalid login credentials/i.test(msg)) {
@@ -43,9 +71,18 @@ export default function AuthPage() {
                 setError(msg);
             }
         } finally {
-            setLoading(false);
+            if (!didLoginSuccess) {
+                setLoading(false);
+            }
         }
     };
+
+    const loadingLabel =
+        activeMode === "reset"
+            ? "Salvando nova senha..."
+            : activeMode === "recovery"
+                ? "Enviando link..."
+                : "Autenticando...";
 
     return (
         <div
@@ -82,11 +119,33 @@ export default function AuthPage() {
                     </div>
                     <h1 style={{ fontSize: "1.65rem", marginTop: "0.2rem" }}>Gestão Patrimonial</h1>
                     <p style={{ fontSize: "0.88rem", marginTop: "0.35rem" }}>
-                        {mode === "login"
-                            ? "Acesso restrito ao painel consolidado de ativos."
-                            : "Informe seu e-mail para receber o link de redefinição."}
+                        {activeMode === "reset"
+                            ? "Defina sua nova senha de acesso ao cofre."
+                            : activeMode === "login"
+                                ? "Acesso restrito ao painel consolidado de ativos."
+                                : "Informe seu e-mail para receber o link de redefinição."}
                     </p>
                 </div>
+
+                {!isSupabaseConfigured && (
+                    <div
+                        role="alert"
+                        className="card-subtle"
+                        style={{
+                            marginBottom: "1rem",
+                            borderColor: "var(--warning-border)",
+                            background: "var(--warning-soft)",
+                            color: "var(--warning)",
+                            fontSize: "0.82rem",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "0.6rem",
+                        }}
+                    >
+                        <AlertTriangle size={18} />
+                        <span>Variáveis NEXT_PUBLIC_SUPABASE_URL/ANON_KEY não configuradas neste ambiente.</span>
+                    </div>
+                )}
 
                 <div
                     className="card"
@@ -134,36 +193,38 @@ export default function AuthPage() {
                     )}
 
                     <form onSubmit={handleSubmit}>
-                        <div className="form-group">
-                            <label htmlFor="auth-email" className="label">
-                                E-mail
-                            </label>
-                            <div style={{ position: "relative" }}>
-                                <Mail
-                                    size={16}
-                                    style={{
-                                        position: "absolute",
-                                        left: "0.9rem",
-                                        top: "50%",
-                                        transform: "translateY(-50%)",
-                                        color: "var(--text-muted)",
-                                    }}
-                                />
-                                <input
-                                    id="auth-email"
-                                    type="email"
-                                    required
-                                    autoComplete="email"
-                                    placeholder="voce@exemplo.com"
-                                    value={email}
-                                    onChange={(e) => setEmail(e.target.value)}
-                                    className="input"
-                                    style={{ paddingLeft: "2.5rem" }}
-                                />
+                        {activeMode !== "reset" && (
+                            <div className="form-group">
+                                <label htmlFor="auth-email" className="label">
+                                    E-mail
+                                </label>
+                                <div style={{ position: "relative" }}>
+                                    <Mail
+                                        size={16}
+                                        style={{
+                                            position: "absolute",
+                                            left: "0.9rem",
+                                            top: "50%",
+                                            transform: "translateY(-50%)",
+                                            color: "var(--text-muted)",
+                                        }}
+                                    />
+                                    <input
+                                        id="auth-email"
+                                        type="email"
+                                        required
+                                        autoComplete="email"
+                                        placeholder="voce@exemplo.com"
+                                        value={email}
+                                        onChange={(e) => setEmail(e.target.value)}
+                                        className="input"
+                                        style={{ paddingLeft: "2.5rem" }}
+                                    />
+                                </div>
                             </div>
-                        </div>
+                        )}
 
-                        {mode === "login" && (
+                        {activeMode === "login" && (
                             <div className="form-group">
                                 <label htmlFor="auth-password" className="label">
                                     Senha
@@ -212,15 +273,88 @@ export default function AuthPage() {
                             </div>
                         )}
 
+                        {activeMode === "reset" && (
+                            <>
+                                <div className="form-group">
+                                    <label htmlFor="auth-new-password" className="label">
+                                        Nova Senha (mínimo 6 caracteres)
+                                    </label>
+                                    <div style={{ position: "relative" }}>
+                                        <Lock
+                                            size={16}
+                                            style={{
+                                                position: "absolute",
+                                                left: "0.9rem",
+                                                top: "50%",
+                                                transform: "translateY(-50%)",
+                                                color: "var(--text-muted)",
+                                            }}
+                                        />
+                                        <input
+                                            id="auth-new-password"
+                                            type={showPassword ? "text" : "password"}
+                                            required
+                                            minLength={6}
+                                            autoComplete="new-password"
+                                            placeholder="••••••••"
+                                            value={newPassword}
+                                            onChange={(e) => setNewPassword(e.target.value)}
+                                            className="input"
+                                            style={{ paddingLeft: "2.5rem", paddingRight: "2.75rem" }}
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowPassword((prev) => !prev)}
+                                            aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                                            style={{
+                                                position: "absolute",
+                                                right: "0.65rem",
+                                                top: "50%",
+                                                transform: "translateY(-50%)",
+                                                color: "var(--text-muted)",
+                                                cursor: "pointer",
+                                                padding: "0.25rem",
+                                                display: "flex",
+                                            }}
+                                        >
+                                            {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="form-group">
+                                    <label htmlFor="auth-confirm-password" className="label">
+                                        Confirmar Nova Senha
+                                    </label>
+                                    <input
+                                        id="auth-confirm-password"
+                                        type={showPassword ? "text" : "password"}
+                                        required
+                                        minLength={6}
+                                        autoComplete="new-password"
+                                        placeholder="••••••••"
+                                        value={confirmPassword}
+                                        onChange={(e) => setConfirmPassword(e.target.value)}
+                                        className="input"
+                                    />
+                                </div>
+                            </>
+                        )}
+
                         <button
                             type="submit"
                             className="btn btn-primary btn-lg btn-full"
-                            disabled={loading}
+                            disabled={loading || !isSupabaseConfigured}
                             style={{ marginTop: "0.5rem" }}
                         >
                             {loading ? (
-                                "Autenticando..."
-                            ) : mode === "login" ? (
+                                loadingLabel
+                            ) : activeMode === "reset" ? (
+                                <>
+                                    <CheckCircle2 size={17} />
+                                    Salvar Nova Senha
+                                </>
+                            ) : activeMode === "login" ? (
                                 <>
                                     Entrar no Painel
                                     <ArrowRight size={17} />
@@ -234,27 +368,29 @@ export default function AuthPage() {
                         </button>
                     </form>
 
-                    <div
-                        style={{
-                            marginTop: "1.25rem",
-                            paddingTop: "1rem",
-                            borderTop: "1px solid var(--border-subtle)",
-                            display: "flex",
-                            justifyContent: "center",
-                        }}
-                    >
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setMode(mode === "login" ? "recovery" : "login");
-                                setError(null);
-                                setMessage(null);
+                    {activeMode !== "reset" && (
+                        <div
+                            style={{
+                                marginTop: "1.25rem",
+                                paddingTop: "1rem",
+                                borderTop: "1px solid var(--border-subtle)",
+                                display: "flex",
+                                justifyContent: "center",
                             }}
-                            className="btn btn-ghost btn-sm"
                         >
-                            {mode === "login" ? "Esqueci minha senha" : "Voltar para o login"}
-                        </button>
-                    </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setMode(mode === "login" ? "recovery" : "login");
+                                    setError(null);
+                                    setMessage(null);
+                                }}
+                                className="btn btn-ghost btn-sm"
+                            >
+                                {mode === "login" ? "Esqueci minha senha" : "Voltar para o login"}
+                            </button>
+                        </div>
+                    )}
                 </div>
 
                 <p

@@ -6,9 +6,9 @@ import { RoundingEngine } from '@/engine/roundingEngine';
 import { getTodayBRT } from '@/utils/dateBrt';
 
 /**
- * Consolida apenas lotes do MESMO produto (product_rule_version_id) que já estão isentos de IOF
- * (ou quando o usuário confirma explicitamente `force_reset_tax: true`), preservando a data do lote mais antigo
- * quando possível ou informando o impacto fiscal.
+ * Consolida múltiplos lotes do MESMO produto (product_rule_version_id),
+ * gravando `closed_at` para preservar o histórico da Máquina do Tempo e
+ * revertendo os lotes originais caso a inserção do lote consolidado falhe.
  */
 export async function POST(request: Request) {
     const auth = await requireAuthenticatedUser(request);
@@ -18,6 +18,7 @@ export async function POST(request: Request) {
         const body = await request.json();
         const bankId = String(body.bank_id || '').trim();
         const productRuleVersionId = body.product_rule_version_id ? String(body.product_rule_version_id) : null;
+        const preservePrincipalBasis = Boolean(body.preserve_principal_basis);
 
         if (!bankId) {
             return NextResponse.json({ error: 'ID do banco obrigatório.' }, { status: 400 });
@@ -29,7 +30,6 @@ export async function POST(request: Request) {
             targetDate: todayStr,
         });
 
-        // Agrupa por product_rule_version_id para NUNCA misturar produtos diferentes (ex: CDB + LCI)
         const bankLots = ctx.summary.lots.filter(
             (l) => l.bank_id === bankId && (!productRuleVersionId || l.product_rule_version_id === productRuleVersionId)
         );
@@ -47,29 +47,54 @@ export async function POST(request: Request) {
         for (const [ruleId, groupLots] of groups.entries()) {
             if (groupLots.length <= 1) continue;
 
-            // Consolida usando o saldo líquido somado e preserva a data mais antiga apenas se todos tiverem 30+ dias,
-            // ou marca data de hoje caso sejam aportes recentes para não gerar lucro retroativo falso.
-            const totalNet = RoundingEngine.round(groupLots.reduce((a, l) => a + l.net_balance, 0), 2);
+            // Usa base líquida (simulando resgate + reaplicação) ou saldo bruto caso o usuário queira preservar capital composto
+            const newAmount = RoundingEngine.round(
+                groupLots.reduce((a, l) => a + (preservePrincipalBasis ? l.gross_balance : l.net_balance), 0),
+                2
+            );
             const lotIds = groupLots.map((l) => l.lot_id);
 
-            const { error: closeErr } = await supabaseAdmin
+            // Salva estado anterior para rollback seguro
+            const prevStates = groupLots.map((l) => ({
+                id: l.lot_id,
+                current_balance: l.effective_principal,
+                status: l.status,
+            }));
+
+            let { error: closeErr } = await supabaseAdmin
                 .from('investment_lots')
-                .update({ status: 'CLOSED', current_balance: 0 })
+                .update({ status: 'CLOSED', current_balance: 0, closed_at: todayStr })
                 .in('id', lotIds);
 
+            if (closeErr && /closed_at/i.test(closeErr.message)) {
+                const retry = await supabaseAdmin
+                    .from('investment_lots')
+                    .update({ status: 'CLOSED', current_balance: 0 })
+                    .in('id', lotIds);
+                closeErr = retry.error;
+            }
             if (closeErr) throw closeErr;
 
             const { error: createErr } = await supabaseAdmin.from('investment_lots').insert({
                 user_id: auth.user.id,
                 product_rule_version_id: ruleId,
                 deposit_date: todayStr,
-                initial_principal: totalNet,
-                current_balance: totalNet,
+                initial_principal: newAmount,
+                current_balance: newAmount,
                 status: 'ACTIVE',
                 notes: `Consolidação de ${groupLots.length} lotes de ${groupLots[0].product_name} em ${todayStr}`,
             });
 
-            if (createErr) throw createErr;
+            if (createErr) {
+                // Rollback dos lotes fechados para não perder saldo do usuário
+                for (const prev of prevStates) {
+                    await supabaseAdmin
+                        .from('investment_lots')
+                        .update({ status: prev.status, current_balance: prev.current_balance, closed_at: null })
+                        .eq('id', prev.id);
+                }
+                throw createErr;
+            }
 
             consolidatedGroups += 1;
             lotsClosed += groupLots.length;

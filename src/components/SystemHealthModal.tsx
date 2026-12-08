@@ -31,7 +31,14 @@ export default function SystemHealthModal({
     onRunMaintenance,
     runningMaintenance = false,
 }: SystemHealthModalProps) {
-    const isHealthy = Boolean(data?.dbConnected && data?.lastCronStatus !== "error");
+    const lastCronMs = data?.lastCronAt ? new Date(data.lastCronAt).getTime() : NaN;
+    const checkedMs = data?.checkedAt ? new Date(data.checkedAt).getTime() : NaN;
+    const isCronStale =
+        !data?.lastCronAt ||
+        !Number.isFinite(lastCronMs) ||
+        !Number.isFinite(checkedMs) ||
+        (checkedMs - lastCronMs) / (1000 * 60 * 60) > 28;
+    const isHealthy = Boolean(data?.dbConnected && data?.lastCronStatus !== "error" && !isCronStale);
 
     return (
         <Modal
@@ -40,6 +47,7 @@ export default function SystemHealthModal({
             title="Saúde & Integridade do Sistema"
             subtitle="Diagnóstico de banco Supabase, rotina diária de snapshots e taxa CDI."
             size="sm"
+            disableBackdropClose={runningMaintenance}
             footer={
                 <>
                     {onRunMaintenance && (
@@ -53,7 +61,12 @@ export default function SystemHealthModal({
                             {runningMaintenance ? "Executando..." : "Rodar Manutenção"}
                         </button>
                     )}
-                    <button type="button" onClick={onClose} className="btn btn-primary">
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="btn btn-primary"
+                        disabled={runningMaintenance}
+                    >
                         Fechar
                     </button>
                 </>
@@ -72,18 +85,33 @@ export default function SystemHealthModal({
                             display: "flex",
                             alignItems: "center",
                             gap: "0.75rem",
-                            borderColor: isHealthy ? "var(--success-border)" : "var(--danger-border)",
-                            background: isHealthy ? "var(--success-soft)" : "var(--danger-soft)",
+                            borderColor: isHealthy
+                                ? "var(--success-border)"
+                                : data?.dbConnected && isCronStale
+                                    ? "var(--warning-border)"
+                                    : "var(--danger-border)",
+                            background: isHealthy
+                                ? "var(--success-soft)"
+                                : data?.dbConnected && isCronStale
+                                    ? "var(--warning-soft)"
+                                    : "var(--danger-soft)",
                         }}
                     >
                         {isHealthy ? (
                             <CheckCircle2 size={22} className="text-success" />
                         ) : (
-                            <AlertTriangle size={22} className="text-danger" />
+                            <AlertTriangle
+                                size={22}
+                                className={data?.dbConnected && isCronStale ? "text-warning" : "text-danger"}
+                            />
                         )}
                         <div>
                             <div style={{ fontWeight: 700, fontSize: "0.92rem" }}>
-                                {isHealthy ? "Operação Normal" : "Atenção Requerida"}
+                                {isHealthy
+                                    ? "Operação Normal"
+                                    : data?.dbConnected && isCronStale
+                                        ? "Rotina Pendente (>28h)"
+                                        : "Atenção Requerida"}
                             </div>
                             <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
                                 Verificado em {data?.checkedAt || "—"}
@@ -100,14 +128,14 @@ export default function SystemHealthModal({
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
                             <span className="text-secondary">Último Cron / Snapshot</span>
-                            <span className="mono" style={{ fontSize: "0.8rem" }}>
+                            <span className="num" style={{ fontWeight: 600 }}>
                                 {data?.lastCronAt ? formatDateTimeBR(data.lastCronAt) : "Sem registro"}
                             </span>
                         </div>
-                        {data?.cdiRate && (
+                        {data?.cdiRate != null && (
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
-                                <span className="text-secondary">CDI BCB Ativo</span>
-                                <span className="mono text-success" style={{ fontWeight: 600 }}>
+                                <span className="text-secondary">CDI Referência (BCB)</span>
+                                <span className="num text-accent" style={{ fontWeight: 700 }}>
                                     {data.cdiRate.toFixed(2).replace(".", ",")}% a.a.
                                 </span>
                             </div>
@@ -116,7 +144,7 @@ export default function SystemHealthModal({
                             <div
                                 style={{
                                     marginTop: "0.25rem",
-                                    paddingTop: "0.6rem",
+                                    paddingTop: "0.55rem",
                                     borderTop: "1px solid var(--border-subtle)",
                                     fontSize: "0.78rem",
                                     color: "var(--text-muted)",

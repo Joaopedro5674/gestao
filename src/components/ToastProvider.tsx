@@ -1,9 +1,9 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback } from "react";
-import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from "react";
+import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from "lucide-react";
 
-type ToastType = "success" | "error" | "info";
+type ToastType = "success" | "error" | "info" | "warning";
 
 interface ToastItem {
     id: number;
@@ -19,57 +19,63 @@ const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
     const [toasts, setToasts] = useState<ToastItem[]>([]);
+    const counterRef = useRef(0);
+    const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
     const dismiss = useCallback((id: number) => {
+        const timer = timersRef.current.get(id);
+        if (timer) {
+            clearTimeout(timer);
+            timersRef.current.delete(id);
+        }
         setToasts((prev) => prev.filter((t) => t.id !== id));
     }, []);
 
     const showToast = useCallback((message: string, type: ToastType = "success") => {
-        const id = Date.now() + Math.floor(Math.random() * 1000);
+        const id = ++counterRef.current;
         setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+            timersRef.current.delete(id);
             setToasts((prev) => prev.filter((t) => t.id !== id));
-        }, 3800);
+        }, type === "error" ? 5000 : 3800);
+        timersRef.current.set(id, timer);
+    }, []);
+
+    useEffect(() => {
+        const map = timersRef.current;
+        return () => {
+            for (const timer of map.values()) clearTimeout(timer);
+            map.clear();
+        };
     }, []);
 
     return (
         <ToastContext.Provider value={{ showToast }}>
             {children}
             {toasts.length > 0 && (
-                <div
-                    role="status"
-                    aria-live="polite"
-                    style={{
-                        position: "fixed",
-                        bottom: "calc(82px + env(safe-area-inset-bottom))",
-                        right: "1rem",
-                        left: "1rem",
-                        maxWidth: "400px",
-                        marginLeft: "auto",
-                        zIndex: 1100,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "0.5rem",
-                        pointerEvents: "none",
-                    }}
-                >
+                <div className="toast-stack" aria-live="polite">
                     {toasts.map((toast) => {
                         const accentColor =
                             toast.type === "error"
                                 ? "var(--danger)"
-                                : toast.type === "info"
-                                    ? "var(--info)"
-                                    : "var(--success)";
+                                : toast.type === "warning"
+                                    ? "var(--warning)"
+                                    : toast.type === "info"
+                                        ? "var(--info)"
+                                        : "var(--success)";
                         const borderColor =
                             toast.type === "error"
                                 ? "var(--danger-border)"
-                                : toast.type === "info"
-                                    ? "var(--info-border)"
-                                    : "var(--success-border)";
+                                : toast.type === "warning"
+                                    ? "var(--warning-border)"
+                                    : toast.type === "info"
+                                        ? "var(--info-border)"
+                                        : "var(--success-border)";
 
                         return (
                             <div
                                 key={toast.id}
+                                role={toast.type === "error" ? "alert" : "status"}
                                 style={{
                                     pointerEvents: "auto",
                                     display: "flex",
@@ -91,6 +97,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                                 <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
                                     {toast.type === "error" ? (
                                         <AlertCircle size={18} style={{ color: accentColor, flexShrink: 0 }} />
+                                    ) : toast.type === "warning" ? (
+                                        <AlertTriangle size={18} style={{ color: accentColor, flexShrink: 0 }} />
                                     ) : toast.type === "info" ? (
                                         <Info size={18} style={{ color: accentColor, flexShrink: 0 }} />
                                     ) : (

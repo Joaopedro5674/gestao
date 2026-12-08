@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
     ArrowLeft,
@@ -10,6 +11,9 @@ import {
     Trash2,
     AlertTriangle,
     Calendar,
+    Zap,
+    ShieldAlert,
+    Info,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import DeleteConfirmModal from "./DeleteConfirmModal";
@@ -18,6 +22,7 @@ import {
     addDaysYmd,
     formatDateBR,
     getTodayBRT,
+    isValidYmd,
 } from "@/utils/dateBrt";
 import {
     formatBRL,
@@ -31,95 +36,182 @@ import {
     calcularCronogramaCartao,
     calcularFinanceiroCartao,
     calcularFinanceiroComum,
+    calcularTirMensalCartao,
     gerarCronogramaParcelas,
+    getNisPayDay,
 } from "@/utils/loanEngine";
+
+export interface LoanFormPrefill {
+    clienteNome?: string;
+    valor?: string;
+    taxa?: string;
+    dataInicio?: string;
+    dataFim?: string;
+    cobrancaMensal?: boolean;
+    jurosAntecipados?: boolean;
+    retirada?: string;
+    meses?: number;
+    nis?: number;
+    telefone?: string;
+    numeroCheque?: string;
+    observacoes?: string;
+}
 
 interface LoanFormProps {
     mode: "create" | "edit";
     initialType?: "comum" | "cartao";
     loan?: Emprestimo;
+    prefill?: LoanFormPrefill;
 }
 
-export default function LoanForm({ mode, initialType = "comum", loan }: LoanFormProps) {
+export default function LoanForm({ mode, initialType = "comum", loan, prefill }: LoanFormProps) {
     const router = useRouter();
-    const { nisCalendar, adicionarEmprestimo, atualizarEmprestimo, deletarEmprestimo } = useApp();
+    const {
+        nisCalendar,
+        emprestimosMeses,
+        emprestimosAmortizacoes,
+        adicionarEmprestimo,
+        atualizarEmprestimo,
+        deletarEmprestimo,
+    } = useApp();
 
     const todayStr = getTodayBRT();
 
     const [tipo, setTipo] = useState<"comum" | "cartao">(loan?.tipo || initialType);
-    const [clienteNome, setClienteNome] = useState(loan?.cliente_nome || "");
-    const [telefone, setTelefone] = useState(formatPhoneBR(loan?.telefone || ""));
-    const [valorRaw, setValorRaw] = useState(loan ? formatNumberToInput(loan.valor_emprestado) : "");
-    const [dataInicio, setDataInicio] = useState(loan?.data_inicio?.slice(0, 10) || todayStr);
+    const [clienteNome, setClienteNome] = useState(loan?.cliente_nome || prefill?.clienteNome || "");
+    const [telefone, setTelefone] = useState(formatPhoneBR(loan?.telefone || prefill?.telefone || ""));
+    const [valorRaw, setValorRaw] = useState(
+        loan ? formatNumberToInput(loan.valor_emprestado) : prefill?.valor || ""
+    );
+    const [dataInicio, setDataInicio] = useState(
+        loan?.data_inicio?.slice(0, 10) || (prefill?.dataInicio && isValidYmd(prefill.dataInicio) ? prefill.dataInicio : todayStr)
+    );
 
     // Comum
-    const [dataFim, setDataFim] = useState(loan?.data_fim?.slice(0, 10) || addDaysYmd(todayStr, 30));
-    const [taxaMensal, setTaxaMensal] = useState(loan ? String(loan.juros_mensal) : "10");
-    const [cobrancaMensal, setCobrancaMensal] = useState(Boolean(loan?.cobranca_mensal));
+    const [dataFim, setDataFim] = useState(
+        loan?.data_fim?.slice(0, 10) ||
+            (prefill?.dataFim && isValidYmd(prefill.dataFim) ? prefill.dataFim : addDaysYmd(todayStr, 30))
+    );
+    const [taxaMensal, setTaxaMensal] = useState(
+        loan ? String(loan.juros_mensal) : prefill?.taxa || "2"
+    );
+    const [cobrancaMensal, setCobrancaMensal] = useState(
+        loan ? Boolean(loan.cobranca_mensal) : Boolean(prefill?.cobrancaMensal && !prefill?.jurosAntecipados)
+    );
+    const [jurosAntecipados, setJurosAntecipados] = useState(
+        loan ? Boolean(loan.juros_antecipados) : Boolean(prefill?.jurosAntecipados)
+    );
+
+    // Encargos de atraso (opcionais)
+    const [multaAtrasoPct, setMultaAtrasoPct] = useState(
+        loan?.multa_atraso_pct != null ? String(loan.multa_atraso_pct) : ""
+    );
+    const [jurosMoraDiaPct, setJurosMoraDiaPct] = useState(
+        loan?.juros_mora_dia_pct != null ? String(loan.juros_mora_dia_pct) : ""
+    );
 
     // Cartão / NIS
     const [cartaoSenha, setCartaoSenha] = useState(loan?.cartao_senha || "");
     const [retiradaRaw, setRetiradaRaw] = useState(
-        loan?.cartao_valor_retirada ? formatNumberToInput(loan.cartao_valor_retirada) : ""
+        loan?.cartao_valor_retirada
+            ? formatNumberToInput(loan.cartao_valor_retirada)
+            : prefill?.retirada || ""
     );
-    const [finalNis, setFinalNis] = useState(loan?.cartao_final_nis ?? 1);
-    const [qtdMeses, setQtdMeses] = useState(loan?.cartao_quantidade_meses ?? 6);
+    const [finalNis, setFinalNis] = useState(loan?.cartao_final_nis ?? prefill?.nis ?? 1);
+    const [qtdMesesRaw, setQtdMesesRaw] = useState(
+        String(loan?.cartao_quantidade_meses ?? prefill?.meses ?? 6)
+    );
 
     // Extras
-    const [numeroCheque, setNumeroCheque] = useState(loan?.numero_cheque || "");
-    const [observacoes, setObservacoes] = useState(loan?.observacoes || "");
+    const [numeroCheque, setNumeroCheque] = useState(loan?.numero_cheque || prefill?.numeroCheque || "");
+    const [observacoes, setObservacoes] = useState(loan?.observacoes || prefill?.observacoes || "");
 
     const [submitting, setSubmitting] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    // Verifica parcelas pagas e amortizações no modo edição
+    const editLocks = useMemo(() => {
+        if (mode !== "edit" || !loan) {
+            return { paidCount: 0, totalParcels: 0, amortCount: 0, lockModality: false };
+        }
+        const parcels = emprestimosMeses.filter((m) => m.emprestimo_id === loan.id);
+        const paidCount = parcels.filter((m) => m.pago).length;
+        const amortCount = emprestimosAmortizacoes.filter((a) => a.emprestimo_id === loan.id).length;
+        return {
+            paidCount,
+            totalParcels: parcels.length,
+            amortCount,
+            lockModality: paidCount > 0 || amortCount > 0,
+        };
+    }, [mode, loan, emprestimosMeses, emprestimosAmortizacoes]);
+
     const principal = parseCurrencyInput(valorRaw);
     const rateNum = Math.max(0, parseFloat(taxaMensal.replace(",", ".")) || 0);
     const retiradaNum = parseCurrencyInput(retiradaRaw);
+    const qtdMeses = Math.max(1, Math.min(60, Math.floor(Number(qtdMesesRaw) || 0)));
+    const multaNum = Math.max(0, parseFloat(multaAtrasoPct.replace(",", ".")) || 0);
+    const moraNum = Math.max(0, parseFloat(jurosMoraDiaPct.replace(",", ".")) || 0);
 
     const preview = useMemo(() => {
         if (tipo === "cartao") {
             const fin = calcularFinanceiroCartao(principal, retiradaNum, qtdMeses);
             const cron = calcularCronogramaCartao(dataInicio, finalNis, qtdMeses, retiradaNum, nisCalendar);
+            const tirMensal = calcularTirMensalCartao(principal, retiradaNum, qtdMeses);
             return {
                 isCartao: true,
+                isAntecipado: false,
                 days: cron.dias,
                 dataFim: cron.dataFim,
                 totalInterest: fin.profit,
                 totalReceive: fin.total,
+                valorLiquidoEntregue: principal,
+                dailyRatePct: 0,
+                monthlyInterest: retiradaNum,
                 rateMonthly: fin.monthlyEquivalentRate,
+                tirMensal,
                 isLoss: fin.isLoss,
-                isValidDates: true,
+                isValidDates: cron.isValidDates,
                 installments: cron.installments,
             };
         }
 
-        const fin = calcularFinanceiroComum(principal, rateNum, dataInicio, dataFim);
-        const installments = cobrancaMensal && fin.isValidDates
-            ? gerarCronogramaParcelas({
-                tipo: "comum",
-                cobrancaMensal: true,
-                valorEmprestado: principal,
-                jurosMensal: rateNum,
-                dataInicio,
-                dataFim,
-                nisCalendar,
-            })
-            : [];
+        const effectiveAntecipado = jurosAntecipados && !cobrancaMensal;
+        const fin = calcularFinanceiroComum(principal, rateNum, dataInicio, dataFim, {
+            jurosAntecipados: effectiveAntecipado,
+        });
+        const installments =
+            cobrancaMensal && !effectiveAntecipado && fin.isValidDates
+                ? gerarCronogramaParcelas({
+                      tipo: "comum",
+                      cobrancaMensal: true,
+                      jurosAntecipados: false,
+                      valorEmprestado: principal,
+                      jurosMensal: rateNum,
+                      dataInicio,
+                      dataFim,
+                      nisCalendar,
+                  })
+                : [];
 
         return {
             isCartao: false,
+            isAntecipado: effectiveAntecipado,
             days: fin.days,
             dataFim,
             totalInterest: fin.totalInterest,
             totalReceive: fin.totalReceive,
+            valorLiquidoEntregue: fin.valorLiquidoEntregue,
+            dailyRatePct: fin.dailyRatePct,
+            monthlyInterest: fin.monthlyInterest,
             rateMonthly: rateNum,
-            isLoss: false,
+            tirMensal: rateNum,
+            isLoss: effectiveAntecipado && fin.totalInterest >= principal && principal > 0,
             isValidDates: fin.isValidDates,
             installments,
         };
-    }, [tipo, principal, retiradaNum, qtdMeses, dataInicio, dataFim, finalNis, rateNum, cobrancaMensal, nisCalendar]);
+    }, [tipo, principal, retiradaNum, qtdMeses, dataInicio, dataFim, finalNis, rateNum, cobrancaMensal, jurosAntecipados, nisCalendar]);
 
     if (mode === "edit" && loan?.status === "pago") {
         return (
@@ -132,13 +224,33 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                     <p style={{ fontSize: "0.86rem" }}>
                         Para preservar o histórico contábil, empréstimos quitados não podem ser editados diretamente. Reabra o contrato na tela de detalhes se precisar corrigi-lo.
                     </p>
-                    <button type="button" onClick={() => router.push(`/loans/${loan.id}`)} className="btn btn-primary btn-sm" style={{ marginTop: "0.5rem" }}>
+                    <Link href={`/loans/${loan.id}`} className="btn btn-primary btn-sm" style={{ marginTop: "0.5rem" }}>
                         Ver Detalhes do Contrato
-                    </button>
+                    </Link>
                 </div>
             </div>
         );
     }
+
+    const backHref = mode === "edit" && loan ? `/loans/${loan.id}` : "/loans";
+
+    const handleToggleMensal = () => {
+        if (editLocks.lockModality) return;
+        setCobrancaMensal((prev) => {
+            const next = !prev;
+            if (next) setJurosAntecipados(false);
+            return next;
+        });
+    };
+
+    const handleToggleAntecipado = () => {
+        if (editLocks.lockModality) return;
+        setJurosAntecipados((prev) => {
+            const next = !prev;
+            if (next) setCobrancaMensal(false);
+            return next;
+        });
+    };
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -152,13 +264,23 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
             setError("Informe um valor emprestado maior que zero.");
             return;
         }
+        if (!isValidYmd(dataInicio)) {
+            setError("Informe uma data de início válida.");
+            return;
+        }
+
         if (tipo === "cartao") {
             if (retiradaNum <= 0) {
                 setError("Informe o valor da retirada mensal.");
                 return;
             }
-            if (qtdMeses < 1) {
-                setError("Informe pelo menos 1 mês de retirada.");
+            const parsedMeses = Math.floor(Number(qtdMesesRaw) || 0);
+            if (parsedMeses < 1 || parsedMeses > 60) {
+                setError("A quantidade de meses deve ficar entre 1 e 60.");
+                return;
+            }
+            if (!preview.isValidDates) {
+                setError("Verifique a data de início para calcular o cronograma NIS.");
                 return;
             }
         } else {
@@ -166,10 +288,15 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                 setError("A data de vencimento deve ser posterior à data de início.");
                 return;
             }
+            if (preview.isAntecipado && preview.totalInterest >= principal) {
+                setError("Com juros antecipados, os juros descontados na hora não podem igualar ou ultrapassar o valor emprestado.");
+                return;
+            }
         }
 
         setSubmitting(true);
         try {
+            const effectiveAntecipado = tipo === "comum" && jurosAntecipados && !cobrancaMensal;
             const payload = {
                 cliente_nome: clienteNome.trim(),
                 telefone: telefone.trim() || null,
@@ -181,18 +308,21 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                 data_fim: preview.dataFim,
                 status: (loan?.status || "ativo") as "ativo" | "pago",
                 tipo,
-                cobranca_mensal: tipo === "cartao" ? true : cobrancaMensal,
+                cobranca_mensal: tipo === "cartao" ? true : cobrancaMensal && !effectiveAntecipado,
+                juros_antecipados: effectiveAntecipado,
+                multa_atraso_pct: multaNum > 0 ? roundMoney(multaNum) : null,
+                juros_mora_dia_pct: moraNum > 0 ? Number(moraNum.toFixed(4)) : null,
                 cartao_senha: tipo === "cartao" ? cartaoSenha.trim() || null : null,
                 cartao_valor_retirada: tipo === "cartao" ? roundMoney(retiradaNum) : null,
                 cartao_final_nis: tipo === "cartao" ? Number(finalNis) : null,
-                cartao_quantidade_meses: tipo === "cartao" ? Number(qtdMeses) : null,
+                cartao_quantidade_meses: tipo === "cartao" ? qtdMeses : null,
                 numero_cheque: numeroCheque.trim() || null,
                 observacoes: observacoes.trim() || null,
             };
 
             if (mode === "create") {
-                await adicionarEmprestimo(payload);
-                router.push("/loans");
+                const newId = await adicionarEmprestimo(payload);
+                router.push(newId ? `/loans/${newId}` : "/loans");
             } else if (loan) {
                 await atualizarEmprestimo(loan.id, payload);
                 router.push(`/loans/${loan.id}`);
@@ -208,14 +338,13 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
         <div className="page-shell page-shell-narrow">
             <header className="page-header">
                 <div>
-                    <button
-                        type="button"
-                        onClick={() => router.back()}
+                    <Link
+                        href={backHref}
                         className="btn btn-ghost btn-sm"
                         style={{ paddingLeft: 0, marginBottom: "0.35rem" }}
                     >
                         <ArrowLeft size={15} /> Voltar
-                    </button>
+                    </Link>
                     <div className="page-eyebrow">
                         {tipo === "cartao" ? <CreditCard size={13} /> : <Banknote size={13} />}
                         <span>{mode === "create" ? "Novo Contrato de Crédito" : "Editar Contrato"}</span>
@@ -246,11 +375,39 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                         </button>
                         <button
                             type="button"
-                            onClick={() => setTipo("cartao")}
+                            onClick={() => {
+                                setTipo("cartao");
+                                setJurosAntecipados(false);
+                            }}
                             className={`tab-btn ${tipo === "cartao" ? "tab-btn-active" : ""}`}
                         >
                             <CreditCard size={15} /> Cartão (Retirada NIS)
                         </button>
+                    </div>
+                </div>
+            )}
+
+            {mode === "edit" && editLocks.lockModality && (
+                <div
+                    className="card-subtle"
+                    style={{
+                        marginBottom: "1.25rem",
+                        background: "var(--warning-soft)",
+                        borderColor: "var(--warning-border)",
+                        color: "var(--warning)",
+                        fontSize: "0.84rem",
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "0.6rem",
+                    }}
+                >
+                    <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                        <strong>Contrato com movimentações registradas:</strong>{" "}
+                        {editLocks.paidCount > 0 && `${editLocks.paidCount} parcela(s) já paga(s)`}
+                        {editLocks.paidCount > 0 && editLocks.amortCount > 0 && " e "}
+                        {editLocks.amortCount > 0 && `${editLocks.amortCount} abatimento(s) de saldo`}.
+                        A modalidade (Juros Mensais / Antecipados) fica bloqueada para proteger o histórico; se alterar valor ou datas, apenas as parcelas pendentes serão recalculadas.
                     </div>
                 </div>
             )}
@@ -336,13 +493,15 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
 
                     <div className="grid-2">
                         <div className="form-group">
-                            <label htmlFor="loan-val" className="label">Valor Emprestado (R$) *</label>
+                            <label htmlFor="loan-val" className="label">
+                                {preview.isAntecipado ? "Valor Contratado / Face (R$) *" : "Valor Emprestado (R$) *"}
+                            </label>
                             <input
                                 id="loan-val"
                                 type="text"
                                 inputMode="decimal"
                                 required
-                                placeholder="2.000,00"
+                                placeholder="10.000,00"
                                 value={valorRaw}
                                 onChange={(e) => setValorRaw(formatCurrencyInput(e.target.value))}
                                 className="input mono"
@@ -378,15 +537,16 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                                 />
                             </div>
                             <div className="form-group">
-                                <label htmlFor="loan-meses" className="label">Quantidade de Meses *</label>
+                                <label htmlFor="loan-meses" className="label">Quantidade de Meses (1 a 60) *</label>
                                 <input
                                     id="loan-meses"
                                     type="number"
                                     min={1}
                                     max={60}
                                     required
-                                    value={qtdMeses}
-                                    onChange={(e) => setQtdMeses(Math.max(1, Number(e.target.value) || 1))}
+                                    value={qtdMesesRaw}
+                                    onChange={(e) => setQtdMesesRaw(e.target.value)}
+                                    onBlur={() => setQtdMesesRaw(String(Math.max(1, Math.min(60, Math.floor(Number(qtdMesesRaw) || 1)))))}
                                     className="input mono"
                                 />
                             </div>
@@ -400,7 +560,7 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                                 >
                                     {[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => (
                                         <option key={n} value={n}>
-                                            NIS Final {n} (Dia {nisCalendar[n] ?? 20})
+                                            NIS Final {n} (Dia {getNisPayDay(n, nisCalendar)})
                                         </option>
                                     ))}
                                 </select>
@@ -421,7 +581,7 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                         <>
                             <div className="grid-2">
                                 <div className="form-group">
-                                    <label htmlFor="loan-rate" className="label">Taxa de Juros (% ao mês) *</label>
+                                    <label htmlFor="loan-rate" className="label">Taxa de Juros (% ao mês, pró-rata dia) *</label>
                                     <input
                                         id="loan-rate"
                                         type="number"
@@ -432,6 +592,12 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                                         onChange={(e) => setTaxaMensal(e.target.value)}
                                         className="input mono"
                                     />
+                                    <div style={{ fontSize: "0.73rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
+                                        Taxa diária (base 30d):{" "}
+                                        <span className="mono text-secondary">
+                                            {preview.dailyRatePct.toFixed(4).replace(".", ",")}% / dia
+                                        </span>
+                                    </div>
                                 </div>
                                 <div className="form-group">
                                     <label htmlFor="loan-end" className="label">Data de Vencimento *</label>
@@ -446,33 +612,107 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                                 </div>
                             </div>
 
-                            <div
-                                className="card-subtle"
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "space-between",
-                                    gap: "1rem",
-                                }}
-                            >
-                                <div>
-                                    <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Cobrança de Juros Mensais (Modelo 2)</div>
-                                    <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)" }}>
-                                        Gera parcelas mensais de juros automaticamente; principal devolvido no vencimento final.
-                                    </div>
-                                </div>
-                                <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={cobrancaMensal}
-                                    onClick={() => setCobrancaMensal((prev) => !prev)}
-                                    className={`switch ${cobrancaMensal ? "switch-checked" : ""}`}
+                            {/* Modalidade: Juros Antecipados vs Juros Mensais */}
+                            <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                                <div
+                                    className="card-subtle"
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: "1rem",
+                                        borderColor: jurosAntecipados ? "var(--warning-border)" : "var(--border-subtle)",
+                                        background: jurosAntecipados ? "var(--warning-soft)" : undefined,
+                                        opacity: editLocks.lockModality ? 0.65 : 1,
+                                    }}
                                 >
-                                    <span className="switch-thumb" />
-                                </button>
+                                    <div>
+                                        <div style={{ fontWeight: 700, fontSize: "0.9rem", display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                                            <Zap size={15} style={{ color: "var(--warning)" }} />
+                                            Juros Antecipados (Descontados na Hora)
+                                        </div>
+                                        <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.15rem" }}>
+                                            Ex: empresta R$ 10.000 a 2% por 30d → retém R$ 200 hoje, entrega R$ 9.800 líquidos e recebe R$ 10.000 no vencimento.
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={jurosAntecipados}
+                                        disabled={editLocks.lockModality}
+                                        onClick={handleToggleAntecipado}
+                                        className={`switch ${jurosAntecipados ? "switch-checked" : ""}`}
+                                    >
+                                        <span className="switch-thumb" />
+                                    </button>
+                                </div>
+
+                                <div
+                                    className="card-subtle"
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        gap: "1rem",
+                                        borderColor: cobrancaMensal ? "var(--accent-border)" : "var(--border-subtle)",
+                                        opacity: editLocks.lockModality ? 0.65 : 1,
+                                    }}
+                                >
+                                    <div>
+                                        <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Cobrança de Juros Mensais (Modelo 2)</div>
+                                        <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.15rem" }}>
+                                            Gera parcelas mensais de juros sem duplicidade no mês; capital devolvido no vencimento final (suporta abatimentos parciais).
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={cobrancaMensal}
+                                        disabled={editLocks.lockModality}
+                                        onClick={handleToggleMensal}
+                                        className={`switch ${cobrancaMensal ? "switch-checked" : ""}`}
+                                    >
+                                        <span className="switch-thumb" />
+                                    </button>
+                                </div>
                             </div>
                         </>
                     )}
+
+                    {/* Encargos opcionais de atraso */}
+                    <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--border-subtle)" }}>
+                        <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "0.6rem", display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                            <ShieldAlert size={13} /> Encargos por Atraso (Opcional — calculado automaticamente se atrasar)
+                        </div>
+                        <div className="grid-2">
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="loan-multa" className="label">Multa Fixa por Atraso (%)</label>
+                                <input
+                                    id="loan-multa"
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    placeholder="Ex: 2"
+                                    value={multaAtrasoPct}
+                                    onChange={(e) => setMultaAtrasoPct(e.target.value)}
+                                    className="input mono"
+                                />
+                            </div>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="loan-mora" className="label">Juros de Mora (% ao dia)</label>
+                                <input
+                                    id="loan-mora"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder="Ex: 0.33"
+                                    value={jurosMoraDiaPct}
+                                    onChange={(e) => setJurosMoraDiaPct(e.target.value)}
+                                    className="input mono"
+                                />
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 {/* Bloco 3: Resumo Previsto ao Vivo */}
@@ -482,12 +722,12 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                         borderColor: preview.isLoss ? "var(--danger-border)" : "var(--accent-border)",
                     }}
                 >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1rem" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
                         <span className="kpi-label" style={{ color: "var(--accent-hover)" }}>
                             Resumo Financeiro Previsto
                         </span>
                         <span className="badge badge-neutral mono">
-                            <Calendar size={12} /> {preview.days} dias · Fim {formatDateBR(preview.dataFim)}
+                            <Calendar size={12} /> {preview.days} dias · Fim {preview.dataFim ? formatDateBR(preview.dataFim) : "—"}
                         </span>
                     </div>
 
@@ -507,39 +747,78 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                         >
                             <AlertTriangle size={16} />
                             <span>
-                                Atenção: o total de retiradas ({formatBRL(preview.totalReceive)}) é menor que o valor emprestado ({formatBRL(principal)}). Este contrato gera prejuízo!
+                                {preview.isCartao
+                                    ? `Atenção: o total de retiradas (${formatBRL(preview.totalReceive)}) é menor que o valor emprestado (${formatBRL(principal)}). Este contrato gera prejuízo!`
+                                    : `Atenção: os juros retidos (${formatBRL(preview.totalInterest)}) igualam ou superam o capital contratado (${formatBRL(principal)}).`}
                             </span>
                         </div>
                     )}
 
-                    <div className="grid-3">
-                        <div>
-                            <div className="kpi-label">Total a Receber</div>
-                            <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}>
-                                {formatBRL(preview.totalReceive)}
+                    {preview.isAntecipado ? (
+                        <div className="grid-3">
+                            <div>
+                                <div className="kpi-label">Entregue Líquido Hoje</div>
+                                <div className="mono text-info" style={{ fontSize: "1.3rem", fontWeight: 800, marginTop: "0.2rem" }}>
+                                    {formatBRL(preview.valorLiquidoEntregue)}
+                                </div>
+                                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+                                    Sai do seu caixa hoje
+                                </div>
+                            </div>
+                            <div>
+                                <div className="kpi-label">Juros Retidos na Hora</div>
+                                <div className="mono text-success" style={{ fontSize: "1.3rem", fontWeight: 800, marginTop: "0.2rem" }}>
+                                    {formatBRL(preview.totalInterest, { showSign: true })}
+                                </div>
+                                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+                                    Lucro garantido em {formatDateBR(dataInicio)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="kpi-label">Devolver no Vencimento</div>
+                                <div className="mono" style={{ fontSize: "1.3rem", fontWeight: 800, marginTop: "0.2rem" }}>
+                                    {formatBRL(preview.totalReceive)}
+                                </div>
+                                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+                                    Capital integral em {formatDateBR(dataFim)}
+                                </div>
                             </div>
                         </div>
-                        <div>
-                            <div className="kpi-label">Lucro Líquido</div>
-                            <div
-                                className={`mono ${preview.totalInterest < 0 ? "text-danger" : "text-success"}`}
-                                style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}
-                            >
-                                {formatBRL(preview.totalInterest, { showSign: true })}
+                    ) : (
+                        <div className="grid-3">
+                            <div>
+                                <div className="kpi-label">Total a Receber</div>
+                                <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}>
+                                    {formatBRL(preview.totalReceive)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="kpi-label">Lucro Líquido</div>
+                                <div
+                                    className={`mono ${preview.totalInterest < 0 ? "text-danger" : "text-success"}`}
+                                    style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}
+                                >
+                                    {formatBRL(preview.totalInterest, { showSign: true })}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="kpi-label">{preview.isCartao ? "TIR Real (Efetiva)" : "Taxa Mensal"}</div>
+                                <div className="mono text-accent" style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}>
+                                    {(preview.isCartao ? preview.tirMensal : preview.rateMonthly).toFixed(2).replace(".", ",")}% a.m.
+                                </div>
+                                {preview.isCartao && (
+                                    <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+                                        Margem linear: {preview.rateMonthly.toFixed(2).replace(".", ",")}% a.m.
+                                    </div>
+                                )}
                             </div>
                         </div>
-                        <div>
-                            <div className="kpi-label">Taxa Mensal Real</div>
-                            <div className="mono text-accent" style={{ fontSize: "1.35rem", fontWeight: 800, marginTop: "0.2rem" }}>
-                                {preview.rateMonthly.toFixed(2).replace(".", ",")}% a.m.
-                            </div>
-                        </div>
-                    </div>
+                    )}
 
                     {preview.installments.length > 0 && (
                         <div style={{ marginTop: "1rem", paddingTop: "0.85rem", borderTop: "1px solid var(--border-subtle)" }}>
                             <div style={{ fontSize: "0.74rem", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "0.5rem" }}>
-                                Cronograma ({preview.installments.length} parcela(s)):
+                                Cronograma ({preview.installments.length} parcela(s) — sem duplicidade mensal):
                             </div>
                             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                                 {preview.installments.map((inst) => (
@@ -553,9 +832,9 @@ export default function LoanForm({ mode, initialType = "comum", loan }: LoanForm
                 </div>
 
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem" }}>
-                    <button type="button" onClick={() => router.back()} className="btn btn-secondary" disabled={submitting}>
+                    <Link href={backHref} className="btn btn-secondary">
                         Cancelar
-                    </button>
+                    </Link>
                     <button type="submit" className="btn btn-primary" disabled={submitting}>
                         <Save size={16} />
                         {submitting

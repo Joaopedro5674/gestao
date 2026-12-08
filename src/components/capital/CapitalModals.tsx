@@ -1,13 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Plus, ArrowDownLeft, Save, Calculator } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Plus, ArrowDownLeft, Save, Calculator, Sparkles, AlertTriangle } from "lucide-react";
 import Modal from "@/components/ui/Modal";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/components/ToastProvider";
-import { formatBRL, formatCurrencyInput, parseCurrencyInput } from "@/utils/formatters";
+import {
+    formatBRL,
+    formatCurrencyInput,
+    formatNumberToInput,
+    parseCurrencyInput,
+} from "@/utils/formatters";
 import { formatDateBR, getTodayBRT } from "@/utils/dateBrt";
-import type { CapitalBankItem, CapitalBankSummary, CapitalRuleItem } from "./types";
+import type {
+    CapitalBankItem,
+    CapitalBankSummary,
+    CapitalLotSummary,
+    CapitalRuleItem,
+} from "./types";
 
 /* ======================== MODAL NOVO APORTE ======================== */
 
@@ -20,26 +30,39 @@ interface AporteModalProps {
 
 export function AporteModal({ isOpen, onClose, rules, onSuccess }: AporteModalProps) {
     const { showToast } = useToast();
+    const todayStr = getTodayBRT();
     const [ruleId, setRuleId] = useState("");
     const [valorRaw, setValorRaw] = useState("");
-    const [depositDate, setDepositDate] = useState(getTodayBRT());
+    const [depositDate, setDepositDate] = useState(todayStr);
     const [notes, setNotes] = useState("");
     const [submitting, setSubmitting] = useState(false);
+    const prevOpenRef = useRef(false);
 
     useEffect(() => {
-        if (isOpen) {
+        if (isOpen && !prevOpenRef.current) {
             setRuleId(rules[0]?.id || "");
             setValorRaw("");
             setDepositDate(getTodayBRT());
             setNotes("");
         }
+        prevOpenRef.current = isOpen;
     }, [isOpen, rules]);
+
+    useEffect(() => {
+        if (isOpen && !ruleId && rules.length > 0) {
+            setRuleId(rules[0].id);
+        }
+    }, [isOpen, ruleId, rules]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         const principal = parseCurrencyInput(valorRaw);
         if (!ruleId || principal <= 0) {
             showToast("Selecione o produto e informe um valor válido.", "error");
+            return;
+        }
+        if (depositDate > todayStr) {
+            showToast("A data do aporte não pode ser futura.", "error");
             return;
         }
         setSubmitting(true);
@@ -125,6 +148,7 @@ export function AporteModal({ isOpen, onClose, rules, onSuccess }: AporteModalPr
                         <input
                             id="aporte-date"
                             type="date"
+                            max={todayStr}
                             required
                             value={depositDate}
                             onChange={(e) => setDepositDate(e.target.value)}
@@ -149,15 +173,17 @@ export function AporteModal({ isOpen, onClose, rules, onSuccess }: AporteModalPr
     );
 }
 
-/* ======================== MODAL RESGATE COM PREVIEW FIFO ======================== */
+/* ======================== MODAL RESGATE COM OTIMIZADOR FISCAL ======================== */
 
 interface ResgatePreview {
     totals: {
+        strategy: "FIFO" | "MIN_TAX";
         amount_requested: number;
         total_principal_withdrawn: number;
         total_gross_yield: number;
         total_iof_paid: number;
         total_ir_paid: number;
+        total_taxes_paid: number;
         total_net_received: number;
         lots_affected: number;
     };
@@ -169,37 +195,80 @@ interface ResgatePreview {
         ir_paid: number;
         net_received: number;
     }>;
+    tax_warnings?: string[];
+    optimizer?: {
+        fifo_taxes: number;
+        min_tax_taxes: number;
+        potential_savings: number;
+    };
 }
 
 interface ResgateModalProps {
     isOpen: boolean;
     onClose: () => void;
     banks: CapitalBankSummary[];
+    lots: CapitalLotSummary[];
+    initialLot?: CapitalLotSummary | null;
+    hideValues: boolean;
     onSuccess: () => Promise<void>;
 }
 
-export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModalProps) {
+export function ResgateModal({
+    isOpen,
+    onClose,
+    banks,
+    lots,
+    initialLot,
+    hideValues,
+    onSuccess,
+}: ResgateModalProps) {
     const { showToast } = useToast();
-    const activeBanks = banks.filter((b) => b.net_balance > 0);
+    const todayStr = getTodayBRT();
+    const activeBanks = useMemo(() => banks.filter((b) => b.net_balance > 0), [banks]);
+
     const [bankId, setBankId] = useState("");
+    const [lotFilterId, setLotFilterId] = useState<string>("ALL");
+    const [strategy, setStrategy] = useState<"FIFO" | "MIN_TAX">("MIN_TAX");
     const [valorRaw, setValorRaw] = useState("");
-    const [withdrawalDate, setWithdrawalDate] = useState(getTodayBRT());
+    const [withdrawalDate, setWithdrawalDate] = useState(todayStr);
     const [preview, setPreview] = useState<ResgatePreview | null>(null);
     const [loadingPreview, setLoadingPreview] = useState(false);
     const [submitting, setSubmitting] = useState(false);
 
     useEffect(() => {
         if (isOpen) {
-            setBankId(activeBanks[0]?.id || "");
+            if (initialLot) {
+                setBankId(initialLot.bank_id);
+                setLotFilterId(initialLot.lot_id);
+            } else {
+                setBankId(activeBanks[0]?.id || "");
+                setLotFilterId("ALL");
+            }
+            setStrategy("MIN_TAX");
             setValorRaw("");
             setWithdrawalDate(getTodayBRT());
             setPreview(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isOpen]);
+    }, [isOpen, initialLot?.lot_id]);
 
-    const handleSimulate = async () => {
+    const bankLots = useMemo(
+        () => lots.filter((l) => l.bank_id === bankId && l.net_balance > 0),
+        [lots, bankId]
+    );
+
+    const maxAvailable = useMemo(() => {
+        if (lotFilterId !== "ALL") {
+            const target = bankLots.find((l) => l.lot_id === lotFilterId);
+            return target?.net_balance ?? 0;
+        }
+        const b = activeBanks.find((x) => x.id === bankId);
+        return b?.net_balance ?? 0;
+    }, [lotFilterId, bankLots, activeBanks, bankId]);
+
+    const runPreview = async (overrideStrategy?: "FIFO" | "MIN_TAX") => {
         const amount = parseCurrencyInput(valorRaw);
+        const effStrategy = overrideStrategy || strategy;
         if (!bankId || amount <= 0) {
             showToast("Selecione o banco e informe um valor válido.", "error");
             return;
@@ -210,6 +279,8 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                 method: "POST",
                 body: JSON.stringify({
                     bank_id: bankId,
+                    lot_id: lotFilterId !== "ALL" ? lotFilterId : undefined,
+                    strategy: effStrategy,
                     amount,
                     withdrawal_date: withdrawalDate,
                     preview: true,
@@ -239,6 +310,8 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                 method: "POST",
                 body: JSON.stringify({
                     bank_id: bankId,
+                    lot_id: lotFilterId !== "ALL" ? lotFilterId : undefined,
+                    strategy,
                     amount,
                     withdrawal_date: withdrawalDate,
                     preview: false,
@@ -246,7 +319,7 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Falha ao efetuar resgate");
-            showToast("Resgate FIFO efetivado e saldo atualizado!", "success");
+            showToast("Resgate efetivado e saldo atualizado!", "success");
             await onSuccess();
             onClose();
         } catch (err) {
@@ -260,8 +333,8 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
         <Modal
             isOpen={isOpen}
             onClose={onClose}
-            title="Efetuar Resgate (FIFO)"
-            subtitle="Resgata automaticamente os lotes mais antigos primeiro para minimizar IOF e IR."
+            title="Efetuar Resgate & Otimizador Fiscal"
+            subtitle="Compare FIFO tradicional vs Menor Imposto (IOF + IR) antes de confirmar."
             size="md"
             disableBackdropClose={submitting}
             footer={
@@ -269,23 +342,34 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                     <button type="button" onClick={onClose} className="btn btn-secondary" disabled={submitting}>
                         Cancelar
                     </button>
-                    <button type="button" onClick={() => void handleSimulate()} className="btn btn-secondary" disabled={loadingPreview || submitting || activeBanks.length === 0}>
+                    <button
+                        type="button"
+                        onClick={() => void runPreview()}
+                        className="btn btn-secondary"
+                        disabled={loadingPreview || submitting || activeBanks.length === 0}
+                    >
                         <Calculator size={15} /> {loadingPreview ? "Simulando..." : "Simular Impostos"}
                     </button>
-                    <button type="submit" form="capital-resgate-form" className="btn btn-danger" disabled={submitting || activeBanks.length === 0}>
+                    <button
+                        type="submit"
+                        form="capital-resgate-form"
+                        className="btn btn-danger"
+                        disabled={submitting || activeBanks.length === 0}
+                    >
                         <ArrowDownLeft size={15} /> {submitting ? "Processando..." : "Confirmar Resgate"}
                     </button>
                 </>
             }
         >
-            <form id="capital-resgate-form" onSubmit={handleConfirm}>
-                <div className="form-group">
+            <form id="capital-resgate-form" onSubmit={handleConfirm} style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
                     <label htmlFor="resg-bank" className="label">Instituição de Origem *</label>
                     <select
                         id="resg-bank"
                         value={bankId}
                         onChange={(e) => {
                             setBankId(e.target.value);
+                            setLotFilterId("ALL");
                             setPreview(null);
                         }}
                         className="select"
@@ -296,16 +380,89 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                         ) : (
                             activeBanks.map((b) => (
                                 <option key={b.id} value={b.id}>
-                                    {b.name} — Disponível: {formatBRL(b.net_balance)}
+                                    {b.name} — Disponível: {formatBRL(b.net_balance, { hide: hideValues })}
                                 </option>
                             ))
                         )}
                     </select>
                 </div>
 
+                {bankLots.length > 1 && (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="resg-lot" className="label">Escopo de Lotes</label>
+                        <select
+                            id="resg-lot"
+                            value={lotFilterId}
+                            onChange={(e) => {
+                                setLotFilterId(e.target.value);
+                                setPreview(null);
+                            }}
+                            className="select"
+                        >
+                            <option value="ALL">Todos os lotes desta instituição ({bankLots.length})</option>
+                            {bankLots.map((l) => (
+                                <option key={l.lot_id} value={l.lot_id}>
+                                    {l.product_name} ({formatDateBR(l.deposit_date)}) — {formatBRL(l.net_balance, { hide: hideValues })}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                {lotFilterId === "ALL" && bankLots.length > 1 && (
+                    <div>
+                        <span className="label">Estratégia de Seleção de Lotes</span>
+                        <div className="tabs-bar" style={{ width: "100%" }}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setStrategy("MIN_TAX");
+                                    if (preview) void runPreview("MIN_TAX");
+                                }}
+                                className={`tab-btn ${strategy === "MIN_TAX" ? "tab-btn-active" : ""}`}
+                                style={{ flex: 1 }}
+                            >
+                                <Sparkles size={13} /> Menor Imposto
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setStrategy("FIFO");
+                                    if (preview) void runPreview("FIFO");
+                                }}
+                                className={`tab-btn ${strategy === "FIFO" ? "tab-btn-active" : ""}`}
+                                style={{ flex: 1 }}
+                            >
+                                FIFO (Mais Antigos)
+                            </button>
+                        </div>
+                    </div>
+                )}
+
                 <div className="grid-2" style={{ gap: "0.75rem" }}>
-                    <div className="form-group">
-                        <label htmlFor="resg-val" className="label">Valor Líquido a Resgatar (R$) *</label>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <label htmlFor="resg-val" className="label" style={{ marginBottom: 0 }}>
+                                Valor Líquido (R$) *
+                            </label>
+                            {maxAvailable > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setValorRaw(formatNumberToInput(maxAvailable));
+                                        setPreview(null);
+                                    }}
+                                    style={{
+                                        fontSize: "0.72rem",
+                                        fontWeight: 700,
+                                        color: "var(--accent-hover)",
+                                        cursor: "pointer",
+                                    }}
+                                >
+                                    Resgatar Tudo (100%)
+                                </button>
+                            )}
+                        </div>
                         <input
                             id="resg-val"
                             type="text"
@@ -318,13 +475,15 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                                 setPreview(null);
                             }}
                             className="input mono"
+                            style={{ marginTop: "0.35rem" }}
                         />
                     </div>
-                    <div className="form-group">
+                    <div className="form-group" style={{ marginBottom: 0 }}>
                         <label htmlFor="resg-date" className="label">Data do Resgate *</label>
                         <input
                             id="resg-date"
                             type="date"
+                            max={todayStr}
                             required
                             value={withdrawalDate}
                             onChange={(e) => {
@@ -337,32 +496,78 @@ export function ResgateModal({ isOpen, onClose, banks, onSuccess }: ResgateModal
                 </div>
 
                 {preview && (
-                    <div
-                        className="card-subtle"
-                        style={{
-                            borderColor: "var(--info-border)",
-                            background: "var(--info-soft)",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "0.6rem",
-                        }}
-                    >
-                        <div style={{ fontWeight: 700, fontSize: "0.86rem", color: "var(--info)" }}>
-                            Simulação FIFO ({preview.totals.lots_affected} lote(s) afetado(s))
-                        </div>
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "0.4rem", fontSize: "0.8rem" }}>
-                            <span>Principal: <strong className="mono">{formatBRL(preview.totals.total_principal_withdrawn)}</strong></span>
-                            <span>Lucro Bruto: <strong className="mono text-success">{formatBRL(preview.totals.total_gross_yield)}</strong></span>
-                            <span>IOF Retido: <strong className="mono text-warning">{formatBRL(preview.totals.total_iof_paid)}</strong></span>
-                            <span>IR Retido: <strong className="mono text-warning">{formatBRL(preview.totals.total_ir_paid)}</strong></span>
-                        </div>
-                        <div style={{ fontSize: "0.76rem", color: "var(--text-secondary)", borderTop: "1px solid var(--border-subtle)", paddingTop: "0.45rem" }}>
-                            {preview.breakdown.map((b) => (
-                                <div key={b.lot_id} style={{ display: "flex", justifyContent: "space-between" }}>
-                                    <span>{b.product_name} ({formatDateBR(b.deposit_date)})</span>
-                                    <span className="mono">{formatBRL(b.net_received)}</span>
-                                </div>
-                            ))}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                        {preview.optimizer && preview.optimizer.potential_savings > 0.01 && (
+                            <div
+                                className="card-subtle"
+                                style={{
+                                    borderColor: "var(--success-border)",
+                                    background: "var(--success-soft)",
+                                    fontSize: "0.8rem",
+                                    color: "var(--success)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: "0.45rem",
+                                }}
+                            >
+                                <Sparkles size={15} style={{ flexShrink: 0 }} />
+                                <span>
+                                    {strategy === "MIN_TAX"
+                                        ? `Otimizador ativo! Você economiza ${formatBRL(preview.optimizer.potential_savings, { hide: hideValues })} em impostos frente ao FIFO (${formatBRL(preview.optimizer.fifo_taxes, { hide: hideValues })} → ${formatBRL(preview.optimizer.min_tax_taxes, { hide: hideValues })}).`
+                                        : `Dica: trocando para "Menor Imposto" você economiza ${formatBRL(preview.optimizer.potential_savings, { hide: hideValues })} em IOF+IR neste resgate!`}
+                                </span>
+                            </div>
+                        )}
+
+                        {preview.tax_warnings && preview.tax_warnings.length > 0 && (
+                            <div
+                                className="card-subtle"
+                                style={{
+                                    borderColor: "var(--warning-border)",
+                                    background: "var(--warning-soft)",
+                                    fontSize: "0.79rem",
+                                    color: "var(--warning)",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "0.25rem",
+                                }}
+                            >
+                                {preview.tax_warnings.map((w, i) => (
+                                    <div key={i} style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                                        <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                                        <span>{w}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        <div
+                            className="card-subtle"
+                            style={{
+                                borderColor: "var(--info-border)",
+                                background: "var(--info-soft)",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "0.6rem",
+                            }}
+                        >
+                            <div style={{ fontWeight: 700, fontSize: "0.86rem", color: "var(--info)" }}>
+                                Simulação {strategy === "MIN_TAX" ? "Menor Imposto" : "FIFO"} ({preview.totals.lots_affected} lote(s))
+                            </div>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "0.4rem", fontSize: "0.8rem" }}>
+                                <span>Principal: <strong className="mono">{formatBRL(preview.totals.total_principal_withdrawn, { hide: hideValues })}</strong></span>
+                                <span>Lucro Bruto: <strong className="mono text-success">{formatBRL(preview.totals.total_gross_yield, { hide: hideValues })}</strong></span>
+                                <span>IOF Retido: <strong className="mono text-warning">{formatBRL(preview.totals.total_iof_paid, { hide: hideValues })}</strong></span>
+                                <span>IR Retido: <strong className="mono text-warning">{formatBRL(preview.totals.total_ir_paid, { hide: hideValues })}</strong></span>
+                            </div>
+                            <div style={{ fontSize: "0.76rem", color: "var(--text-secondary)", borderTop: "1px solid var(--border-subtle)", paddingTop: "0.45rem" }}>
+                                {preview.breakdown.map((b) => (
+                                    <div key={b.lot_id} style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
+                                        <span>{b.product_name} ({formatDateBR(b.deposit_date)})</span>
+                                        <span className="mono">{formatBRL(b.net_received, { hide: hideValues })}</span>
+                                    </div>
+                                ))}
+                            </div>
                         </div>
                     </div>
                 )}
@@ -401,12 +606,13 @@ export function EditBankModal({ bank, onClose, onSuccess }: EditBankModalProps) 
                 method: "PUT",
                 body: JSON.stringify({ id: bank.id, name: name.trim(), brand_color: color }),
             });
-            if (!res.ok) throw new Error("Erro ao atualizar instituição");
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Erro ao atualizar instituição");
             showToast("Instituição atualizada!", "success");
             await onSuccess();
             onClose();
-        } catch {
-            showToast("Falha ao atualizar instituição.", "error");
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Falha ao atualizar instituição.", "error");
         } finally {
             setSaving(false);
         }
@@ -454,6 +660,157 @@ export function EditBankModal({ bank, onClose, onSuccess }: EditBankModalProps) 
                         />
                         <span className="mono text-secondary">{color}</span>
                     </div>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+/* ======================== MODAL EDITAR REGRA / PRODUTO ======================== */
+
+interface EditRuleModalProps {
+    rule: CapitalRuleItem | null;
+    onClose: () => void;
+    onSuccess: () => Promise<void>;
+}
+
+export function EditRuleModal({ rule, onClose, onSuccess }: EditRuleModalProps) {
+    const { showToast } = useToast();
+    const [productName, setProductName] = useState("");
+    const [cdiPct, setCdiPct] = useState("100");
+    const [tierCapRaw, setTierCapRaw] = useState("");
+    const [excessPct, setExcessPct] = useState("100");
+    const [taxRegime, setTaxRegime] = useState<"STANDARD" | "NO_IOF" | "EXEMPT">("STANDARD");
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (rule) {
+            setProductName(rule.product?.name || "");
+            setCdiPct(String(rule.indexer_percentage ?? 100));
+            setTierCapRaw(
+                rule.tier_cap_limit != null && Number(rule.tier_cap_limit) > 0
+                    ? formatNumberToInput(Number(rule.tier_cap_limit))
+                    : ""
+            );
+            setExcessPct(
+                rule.tier_secondary_percentage != null ? String(rule.tier_secondary_percentage) : "100"
+            );
+            setTaxRegime(rule.tax_regime || "STANDARD");
+        }
+    }, [rule]);
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!rule || !productName.trim()) return;
+        setSaving(true);
+        try {
+            const tierCap = parseCurrencyInput(tierCapRaw);
+            const parsedExcess = excessPct.trim() === "" ? 100 : Number(excessPct);
+            const res = await authFetch("/api/capital/rules", {
+                method: "PUT",
+                body: JSON.stringify({
+                    product_id: rule.product?.id || rule.product_id,
+                    product_name: productName.trim(),
+                    indexer_percentage: Number(cdiPct) || 100,
+                    tier_cap_limit: tierCap > 0 ? tierCap : null,
+                    tier_secondary_percentage: tierCap > 0 ? (Number.isFinite(parsedExcess) ? parsedExcess : 100) : null,
+                    tax_regime: taxRegime,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Erro ao atualizar produto");
+            showToast("Nova versão da regra salva! Lotes antigos preservados.", "success");
+            await onSuccess();
+            onClose();
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Falha ao salvar regra.", "error");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal
+            isOpen={Boolean(rule)}
+            onClose={onClose}
+            title="Editar Produto / Faixa CDI"
+            subtitle="Salva uma nova versão da regra para futuros aportes sem distorcer lotes antigos."
+            size="sm"
+            disableBackdropClose={saving}
+            footer={
+                <>
+                    <button type="button" onClick={onClose} className="btn btn-secondary" disabled={saving}>
+                        Cancelar
+                    </button>
+                    <button type="submit" form="edit-rule-form" className="btn btn-primary" disabled={saving}>
+                        <Save size={15} /> {saving ? "Salvando..." : "Salvar Regra"}
+                    </button>
+                </>
+            }
+        >
+            <form id="edit-rule-form" onSubmit={handleSubmit}>
+                <div className="form-group">
+                    <label htmlFor="edit-rule-name" className="label">Nome do Produto *</label>
+                    <input
+                        id="edit-rule-name"
+                        type="text"
+                        required
+                        value={productName}
+                        onChange={(e) => setProductName(e.target.value)}
+                        className="input"
+                    />
+                </div>
+                <div className="grid-3" style={{ gap: "0.65rem" }}>
+                    <div className="form-group">
+                        <label htmlFor="edit-rule-cdi" className="label">% CDI *</label>
+                        <input
+                            id="edit-rule-cdi"
+                            type="number"
+                            step="0.5"
+                            min="1"
+                            required
+                            value={cdiPct}
+                            onChange={(e) => setCdiPct(e.target.value)}
+                            className="input mono"
+                        />
+                    </div>
+                    <div className="form-group">
+                        <label htmlFor="edit-rule-cap" className="label">Teto (R$)</label>
+                        <input
+                            id="edit-rule-cap"
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Opcional"
+                            value={tierCapRaw}
+                            onChange={(e) => setTierCapRaw(formatCurrencyInput(e.target.value))}
+                            className="input mono"
+                        />
+                    </div>
+                    <div className="form-group">
+                        <label htmlFor="edit-rule-exc" className="label">% Exc.</label>
+                        <input
+                            id="edit-rule-exc"
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            value={excessPct}
+                            onChange={(e) => setExcessPct(e.target.value)}
+                            className="input mono"
+                        />
+                    </div>
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label htmlFor="edit-rule-tax" className="label">Regime Tributário</label>
+                    <select
+                        id="edit-rule-tax"
+                        value={taxRegime}
+                        onChange={(e) => setTaxRegime(e.target.value as "STANDARD" | "NO_IOF" | "EXEMPT")}
+                        className="select"
+                    >
+                        <option value="STANDARD">Padrão Renda Fixa (IOF 30d + IR Regressivo)</option>
+                        <option value="NO_IOF">Isento de IOF (apenas IR Regressivo)</option>
+                        <option value="EXEMPT">Isento Total (LCI / LCA — 0% IOF e 0% IR)</option>
+                    </select>
                 </div>
             </form>
         </Modal>

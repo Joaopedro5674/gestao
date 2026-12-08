@@ -39,6 +39,7 @@ export interface CapitalWithdrawalHistoryItem {
     iof_paid: number;
     ir_paid: number;
     net_received: number;
+    bank_id?: string | null;
     bank_name: string;
     bank_color: string;
     product_name: string;

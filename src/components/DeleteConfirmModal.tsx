@@ -9,8 +9,9 @@ interface DeleteConfirmModalProps {
     onClose: () => void;
     onConfirm: () => void | Promise<void>;
     title?: string;
-    description?: string;
+    message?: string;
     itemName?: string;
+    description?: string;
     isDeleting?: boolean;
 }
 
@@ -18,22 +19,31 @@ export default function DeleteConfirmModal({
     isOpen,
     onClose,
     onConfirm,
-    title = "Confirmar Exclusão",
-    description,
+    title,
+    message,
     itemName,
+    description,
     isDeleting = false,
 }: DeleteConfirmModalProps) {
-    const message =
+    const resolvedTitle = title || (itemName ? `Excluir ${itemName}` : "Confirmar Exclusão");
+    const resolvedMessage =
+        message ||
         description ||
-        (itemName
-            ? `Tem certeza que deseja excluir "${itemName}"? Esta ação não poderá ser desfeita.`
-            : "Tem certeza que deseja excluir este registro? Esta ação é permanente.");
+        "Esta ação é permanente e não poderá ser desfeita.";
+
+    const handleConfirm = async () => {
+        try {
+            await onConfirm();
+        } catch {
+            // Erro já tratado pelo caller/toast
+        }
+    };
 
     return (
         <Modal
             isOpen={isOpen}
             onClose={onClose}
-            title={title}
+            title={resolvedTitle}
             size="sm"
             disableBackdropClose={isDeleting}
             footer={
@@ -43,26 +53,34 @@ export default function DeleteConfirmModal({
                     </button>
                     <button
                         type="button"
-                        onClick={() => void onConfirm()}
+                        onClick={() => void handleConfirm()}
                         className="btn btn-danger"
                         disabled={isDeleting}
                     >
                         <Trash2 size={15} />
-                        {isDeleting ? "Excluindo..." : "Excluir"}
+                        {isDeleting ? "Excluindo..." : "Sim, Excluir"}
                     </button>
                 </>
             }
         >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "0.9rem" }}>
+            <div style={{ display: "flex", gap: "0.85rem", alignItems: "flex-start" }}>
                 <div
-                    className="badge badge-danger"
-                    style={{ width: 42, height: 42, borderRadius: "0.8rem", justifyContent: "center", flexShrink: 0, padding: 0 }}
+                    style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "0.75rem",
+                        background: "var(--danger-soft)",
+                        border: "1px solid var(--danger-border)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "var(--danger)",
+                        flexShrink: 0,
+                    }}
                 >
-                    <Trash2 size={20} />
+                    <Trash2 size={19} />
                 </div>
-                <p style={{ color: "var(--text-secondary)", fontSize: "0.92rem", lineHeight: 1.55, marginTop: "0.15rem" }}>
-                    {message}
-                </p>
+                <p style={{ fontSize: "0.9rem", color: "var(--text-secondary)", lineHeight: 1.55 }}>{resolvedMessage}</p>
             </div>
         </Modal>
     );

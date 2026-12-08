@@ -19,22 +19,29 @@ export async function GET(request: Request) {
         const todayStr = now.dateStr;
         const currentYm = now.yearMonth;
 
-        // 1. Buscar imóveis ativos
         let propQuery = supabaseAdmin.from('imoveis').select('*').eq('ativo', true);
         if (userId) propQuery = propQuery.eq('user_id', userId);
         const { data: imoveis, error: propErr } = await propQuery;
         if (propErr) throw propErr;
 
-        // 2. Garantir que o mês atual exista em imoveis_pagamentos (server-side)
-        if (imoveis && imoveis.length > 0) {
+        const eligibleImoveis = (imoveis || []).filter((im) => {
+            if (!im.user_id) return false;
+            if (im.data_inicio_contrato && String(im.data_inicio_contrato).slice(0, 7) > currentYm) return false;
+            return true;
+        });
+
+        // Garante que o mês atual exista usando upsert seguro (evita duplicatas em chamadas concorrentes)
+        if (eligibleImoveis.length > 0) {
+            const propIds = eligibleImoveis.map((im) => im.id);
             const { data: currentMonthRows } = await supabaseAdmin
                 .from('imoveis_pagamentos')
                 .select('imovel_id')
+                .in('imovel_id', propIds)
                 .eq('mes_referencia', currentYm);
 
             const existingSet = new Set((currentMonthRows || []).map((r) => r.imovel_id));
-            const missing = imoveis
-                .filter((im) => im.user_id && !existingSet.has(im.id))
+            const missing = eligibleImoveis
+                .filter((im) => !existingSet.has(im.id))
                 .map((im) => ({
                     imovel_id: im.id,
                     user_id: im.user_id,
@@ -43,11 +50,12 @@ export async function GET(request: Request) {
                     valor: 0,
                 }));
             if (missing.length > 0) {
-                await supabaseAdmin.from('imoveis_pagamentos').insert(missing);
+                await supabaseAdmin
+                    .from('imoveis_pagamentos')
+                    .upsert(missing, { onConflict: 'imovel_id,mes_referencia', ignoreDuplicates: true });
             }
         }
 
-        // 3. Buscar pagamentos não pagos
         let payQuery = supabaseAdmin
             .from('imoveis_pagamentos')
             .select('*, imovel:imoveis(*)')
@@ -120,6 +128,7 @@ export async function POST(request: Request) {
 
     try {
         const body = await request.json();
+        const userId = resolveAutomationUserId(request);
         let pagamentoId: string | null = body.pagamento_id || body.id || null;
         const imovelId: string | null = body.imovel_id || null;
 
@@ -134,25 +143,29 @@ export async function POST(request: Request) {
             id: string;
             imovel_id: string;
             mes_referencia: string;
+            status: string;
+            valor?: number | null;
             imovel?: { nome?: string; valor_aluguel?: number; cliente_nome?: string };
         } | null = null;
 
         if (pagamentoId) {
-            const { data } = await supabaseAdmin
+            let q = supabaseAdmin
                 .from('imoveis_pagamentos')
                 .select('*, imovel:imoveis(*)')
-                .eq('id', pagamentoId)
-                .maybeSingle();
+                .eq('id', pagamentoId);
+            if (userId) q = q.eq('user_id', userId);
+            const { data } = await q.maybeSingle();
             targetPayment = data;
         } else if (imovelId) {
-            const { data } = await supabaseAdmin
+            let q = supabaseAdmin
                 .from('imoveis_pagamentos')
                 .select('*, imovel:imoveis(*)')
                 .eq('imovel_id', imovelId)
                 .neq('status', 'pago')
                 .order('mes_referencia', { ascending: true })
-                .limit(1)
-                .maybeSingle();
+                .limit(1);
+            if (userId) q = q.eq('user_id', userId);
+            const { data } = await q.maybeSingle();
             targetPayment = data;
         }
 
@@ -160,9 +173,21 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Pagamento de aluguel não encontrado.' }, { status: 404 });
         }
 
+        // Idempotência: evita sobrescrever pago_em em retries do WhatsApp
+        if (targetPayment.status === 'pago') {
+            return NextResponse.json({
+                success: true,
+                already_paid: true,
+                pagamento_id: targetPayment.id,
+                imovel_nome: targetPayment.imovel?.nome || 'Imóvel',
+                message: `ℹ️ Aluguel de *${targetPayment.imovel?.nome || 'Imóvel'}* (${targetPayment.mes_referencia}) já estava registrado como PAGO.`,
+            });
+        }
+
+        const rawValor = body.valor !== undefined ? Number(body.valor) : NaN;
         const valorPago =
-            body.valor !== undefined && Number(body.valor) > 0
-                ? roundMoney(Number(body.valor))
+            Number.isFinite(rawValor) && rawValor > 0
+                ? roundMoney(rawValor)
                 : roundMoney(Number(targetPayment.imovel?.valor_aluguel || 0));
 
         const paidIso = new Date().toISOString();
@@ -180,6 +205,7 @@ export async function POST(request: Request) {
 
         return NextResponse.json({
             success: true,
+            already_paid: false,
             pagamento_id: targetPayment.id,
             imovel_nome: targetPayment.imovel?.nome || 'Imóvel',
             locatario_nome: targetPayment.imovel?.cliente_nome || '',

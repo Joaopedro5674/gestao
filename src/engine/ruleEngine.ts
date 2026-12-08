@@ -11,11 +11,14 @@ export interface EvaluateLotOptions {
     allocatedTierCap?: number | null;
     /** Série histórica de CDI por data ('YYYY-MM-DD' -> taxa anual %). */
     historicalRates?: Map<string, number>;
+    /** Chaves já ordenadas de historicalRates para composição em O(N+M). */
+    sortedRateKeys?: string[];
 }
 
 /**
- * Orquestrador Core Banking para avaliação de posição de lote de investimento.
- * Corrige: resgates parciais, rendimento em fins de semana/feriados, teto por produto e série histórica CDI.
+ * Orquestrador Core Banking para avaliação de posição de lote de investimento (v2.5).
+ * Corrige P0: comparação normalizada YYYY-MM-DD (depósito no mesmo dia nunca zera),
+ * tier_secondary_percentage = 0, identidade exata gross - iof - ir = net, e CALENDAR_365 histórico.
  */
 export class RuleEngine {
     public static evaluateLot(
@@ -29,7 +32,9 @@ export class RuleEngine {
         const roundingMode = ruleVersion.rounding_mode || 'HALF_EVEN';
         const convention = ruleVersion.day_count_convention || 'BUSINESS_252';
 
-        // Usa principal efetivo (respeitando resgates parciais). Fallback seguro para current_balance quando disponível.
+        const depositDate = String(lot.deposit_date || '').slice(0, 10);
+        const target = String(targetDateStr || '').slice(0, 10);
+
         const rawPrincipal =
             options?.effectivePrincipal !== undefined
                 ? options.effectivePrincipal
@@ -39,8 +44,7 @@ export class RuleEngine {
 
         const principal = Math.max(0, rawPrincipal);
 
-        // Lote ainda não existia na data consultada (Time Machine) ou já zerado
-        if (targetDateStr < lot.deposit_date || principal <= 0) {
+        if (!depositDate || target < depositDate || principal <= 0) {
             return {
                 lot,
                 calendarDays: 0,
@@ -55,83 +59,121 @@ export class RuleEngine {
                 totalNetYield: 0,
                 dailyYieldGross: 0,
                 dailyYieldNet: 0,
+                taxStepDropGain: 0,
             };
         }
 
-        const calendarDays = calendarEngine.getCalendarDays(lot.deposit_date, targetDateStr);
-        const businessDaysList = calendarEngine.getBusinessDaysList(lot.deposit_date, targetDateStr);
+        const calendarDays = calendarEngine.getCalendarDays(depositDate, target);
+        const businessDaysList = calendarEngine.getBusinessDaysList(depositDate, target);
+        const calendarDaysList =
+            convention === 'CALENDAR_365' ? calendarEngine.getCalendarDaysList(depositDate, target) : [];
         const businessDays = businessDaysList.length;
 
         const multiplier = Number(ruleVersion.indexer_percentage) || 100;
-        const secondaryMultiplier = Number(ruleVersion.tier_secondary_percentage) || 100;
+        const secondaryMultiplier =
+            ruleVersion.tier_secondary_percentage !== null &&
+            ruleVersion.tier_secondary_percentage !== undefined
+                ? Number(ruleVersion.tier_secondary_percentage)
+                : 100;
+
         const tierCap =
             options?.allocatedTierCap !== undefined
                 ? options.allocatedTierCap
-                : ruleVersion.tier_cap_limit
+                : ruleVersion.tier_cap_limit !== null && ruleVersion.tier_cap_limit !== undefined
                     ? Number(ruleVersion.tier_cap_limit)
                     : null;
 
-        const computeGrossForDates = (datesList: string[], calDays: number): number => {
-            if (convention === 'CALENDAR_365') {
-                if (tierCap !== null && tierCap >= 0 && principal > tierCap) {
-                    const p1 = tierCap;
-                    const p2 = principal - tierCap;
-                    const g1 = IndexerEngine.compoundPrincipal(p1, annualCdiRate, multiplier, calDays, 'CALENDAR_365');
-                    const g2 = IndexerEngine.compoundPrincipal(p2, annualCdiRate, secondaryMultiplier, calDays, 'CALENDAR_365');
-                    return g1 + g2;
-                }
-                return IndexerEngine.compoundPrincipal(principal, annualCdiRate, multiplier, calDays, 'CALENDAR_365');
-            }
-
+        const computeGrossForDates = (datesList: string[]): number => {
             if (tierCap !== null && tierCap >= 0 && principal > tierCap) {
                 const p1 = tierCap;
                 const p2 = principal - tierCap;
-                const g1 = IndexerEngine.compoundByDateSeries(p1, datesList, multiplier, annualCdiRate, options?.historicalRates, 'BUSINESS_252');
-                const g2 = IndexerEngine.compoundByDateSeries(p2, datesList, secondaryMultiplier, annualCdiRate, options?.historicalRates, 'BUSINESS_252');
+                const g1 = IndexerEngine.compoundByDateSeries(
+                    p1,
+                    datesList,
+                    multiplier,
+                    annualCdiRate,
+                    options?.historicalRates,
+                    convention,
+                    options?.sortedRateKeys
+                );
+                const g2 = IndexerEngine.compoundByDateSeries(
+                    p2,
+                    datesList,
+                    secondaryMultiplier,
+                    annualCdiRate,
+                    options?.historicalRates,
+                    convention,
+                    options?.sortedRateKeys
+                );
                 return g1 + g2;
             }
-            return IndexerEngine.compoundByDateSeries(principal, datesList, multiplier, annualCdiRate, options?.historicalRates, 'BUSINESS_252');
+            return IndexerEngine.compoundByDateSeries(
+                principal,
+                datesList,
+                multiplier,
+                annualCdiRate,
+                options?.historicalRates,
+                convention,
+                options?.sortedRateKeys
+            );
         };
 
-        const grossRaw = computeGrossForDates(businessDaysList, calendarDays);
+        const activeDates = convention === 'CALENDAR_365' ? calendarDaysList : businessDaysList;
+        const grossRaw = computeGrossForDates(activeDates);
         const totalGrossYieldRaw = Math.max(0, grossRaw - principal);
         const taxes = TaxEngine.calculateTaxes(totalGrossYieldRaw, calendarDays, ruleVersion.tax_rules_config);
 
-        const grossBalance = RoundingEngine.round(grossRaw, 2, roundingMode);
         const totalGrossYield = RoundingEngine.round(totalGrossYieldRaw, 2, roundingMode);
         const iofAmount = RoundingEngine.round(taxes.iofAmount, 2, roundingMode);
         const irAmount = RoundingEngine.round(taxes.irAmount, 2, roundingMode);
-        const totalNetYield = RoundingEngine.round(taxes.netYield, 2, roundingMode);
+        // Identidade exata: totalNetYield = totalGrossYield - iofAmount - irAmount (sem deriva de R$ 0,01)
+        const totalNetYield = RoundingEngine.round(Math.max(0, totalGrossYield - iofAmount - irAmount), 2, roundingMode);
+        const grossBalance = RoundingEngine.round(principal + totalGrossYield, 2, roundingMode);
         const netBalance = RoundingEngine.round(principal + totalNetYield, 2, roundingMode);
 
-        // Rendimento do dia: 0 em fins de semana e feriados (exceto convenção CALENDAR_365)
         let dailyYieldGross = 0;
         let dailyYieldNet = 0;
+        let taxStepDropGain = 0;
 
         const accruesToday =
             convention === 'CALENDAR_365'
                 ? calendarDays > 0
-                : calendarEngine.isBusinessDay(targetDateStr) && businessDays > 0;
+                : calendarEngine.isBusinessDay(target) && businessDays > 0;
 
         if (accruesToday) {
             const prevDateStr =
                 convention === 'CALENDAR_365'
-                    ? targetDateStr
-                    : calendarEngine.getPreviousBusinessDay(targetDateStr);
+                    ? target
+                    : calendarEngine.getPreviousBusinessDay(target);
             const prevCalDays =
                 convention === 'CALENDAR_365'
                     ? Math.max(0, calendarDays - 1)
-                    : calendarEngine.getCalendarDays(lot.deposit_date, prevDateStr);
-            const prevBizDates = businessDaysList.slice(0, -1);
+                    : calendarEngine.getCalendarDays(depositDate, prevDateStr);
+            const prevDates = activeDates.slice(0, -1);
 
-            const prevGrossRaw = computeGrossForDates(prevBizDates, prevCalDays);
+            const prevGrossRaw = computeGrossForDates(prevDates);
             const prevYieldRaw = Math.max(0, prevGrossRaw - principal);
             const prevTaxes = TaxEngine.calculateTaxes(prevYieldRaw, prevCalDays, ruleVersion.tax_rules_config);
-            const prevNetYieldRounded = RoundingEngine.round(prevTaxes.netYield, 2, roundingMode);
+
             const prevGrossYieldRounded = RoundingEngine.round(prevYieldRaw, 2, roundingMode);
+            const prevIofRounded = RoundingEngine.round(prevTaxes.iofAmount, 2, roundingMode);
+            const prevIrRounded = RoundingEngine.round(prevTaxes.irAmount, 2, roundingMode);
+            const prevNetYieldRounded = RoundingEngine.round(
+                Math.max(0, prevGrossYieldRounded - prevIofRounded - prevIrRounded),
+                2,
+                roundingMode
+            );
 
             dailyYieldGross = RoundingEngine.round(Math.max(0, totalGrossYield - prevGrossYieldRounded), 2, roundingMode);
             dailyYieldNet = RoundingEngine.round(Math.max(0, totalNetYield - prevNetYieldRounded), 2, roundingMode);
+
+            // Detecta ganho extra por queda de alíquota (ex: dia 30 IOF->0% ou dia 181/361/721 IR)
+            if (
+                prevTaxes.iofRatePercent > taxes.iofRatePercent ||
+                prevTaxes.irRatePercent > taxes.irRatePercent
+            ) {
+                taxStepDropGain = RoundingEngine.round(Math.max(0, dailyYieldNet - dailyYieldGross), 2, roundingMode);
+            }
         }
 
         return {
@@ -148,6 +190,7 @@ export class RuleEngine {
             totalNetYield,
             dailyYieldGross,
             dailyYieldNet,
+            taxStepDropGain,
         };
     }
 }

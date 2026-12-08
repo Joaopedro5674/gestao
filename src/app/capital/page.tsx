@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Landmark,
     Plus,
@@ -14,6 +14,8 @@ import {
     Settings2,
     TrendingUp,
     Combine,
+    Database,
+    AlertTriangle,
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { authFetch } from "@/lib/authFetch";
@@ -25,7 +27,12 @@ import WithdrawalsTab from "@/components/capital/WithdrawalsTab";
 import ConciliationTab from "@/components/capital/ConciliationTab";
 import TimeMachineTab from "@/components/capital/TimeMachineTab";
 import RulesTab from "@/components/capital/RulesTab";
-import { AporteModal, EditBankModal, ResgateModal } from "@/components/capital/CapitalModals";
+import {
+    AporteModal,
+    EditBankModal,
+    EditRuleModal,
+    ResgateModal,
+} from "@/components/capital/CapitalModals";
 import { formatBRL } from "@/utils/formatters";
 import type {
     CapitalBankItem,
@@ -41,7 +48,7 @@ import type {
 type CapitalTab = "lotes" | "resgates" | "conciliacao" | "timemachine" | "regras";
 
 export default function CapitalPage() {
-    const { hideValues, toggleHideValues, refreshCapital } = useApp();
+    const { hideValues, toggleHideValues, setCapitalSummaryDirect } = useApp();
     const { showToast } = useToast();
 
     const [activeTab, setActiveTab] = useState<CapitalTab>("lotes");
@@ -49,6 +56,8 @@ export default function CapitalPage() {
 
     const [loading, setLoading] = useState(true);
     const [syncing, setSyncing] = useState(false);
+    const [backfilling, setBackfilling] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     const [summary, setSummary] = useState<CapitalSummarySnapshot | null>(null);
     const [banksCatalog, setBanksCatalog] = useState<CapitalBankItem[]>([]);
@@ -57,65 +66,137 @@ export default function CapitalPage() {
     const [conciliations, setConciliations] = useState<ConciliationHistoryItem[]>([]);
     const [snapshots, setSnapshots] = useState<DailySnapshotHistoryRow[]>([]);
 
+    const loadedTabsRef = useRef<{ resgates: boolean; conciliacao: boolean; timemachine: boolean }>({
+        resgates: false,
+        conciliacao: false,
+        timemachine: false,
+    });
+
     // Modais
     const [aporteOpen, setAporteOpen] = useState(false);
     const [resgateOpen, setResgateOpen] = useState(false);
+    const [resgateInitialLot, setResgateInitialLot] = useState<CapitalLotSummary | null>(null);
     const [editingBank, setEditingBank] = useState<CapitalBankItem | null>(null);
+    const [editingRule, setEditingRule] = useState<CapitalRuleItem | null>(null);
     const [deleteLotTarget, setDeleteLotTarget] = useState<CapitalLotSummary | null>(null);
     const [deleteBankTarget, setDeleteBankTarget] = useState<CapitalBankItem | null>(null);
     const [deleteRuleTarget, setDeleteRuleTarget] = useState<CapitalRuleItem | null>(null);
     const [consolidateTarget, setConsolidateTarget] = useState<CapitalBankSummary | null>(null);
 
-    const loadAll = useCallback(async (isInitial = false) => {
+    const loadCore = useCallback(async (isInitial = false) => {
         if (isInitial) setLoading(true);
         else setSyncing(true);
+        setLoadError(null);
 
         try {
-            // Paralelo (elimina o antigo waterfall sequencial de 4 requests!)
-            const [sumRes, rulesRes, withRes, concRes, histRes] = await Promise.all([
+            const [sumRes, rulesRes] = await Promise.all([
                 authFetch("/api/capital/summary"),
                 authFetch("/api/capital/rules"),
-                authFetch("/api/capital/withdrawals"),
-                authFetch("/api/capital/conciliate"),
-                authFetch("/api/capital/history"),
             ]);
 
-            if (sumRes.ok) {
-                setSummary((await sumRes.json()) as CapitalSummarySnapshot);
+            if (!sumRes.ok) {
+                const errJson = await sumRes.json().catch(() => ({}));
+                throw new Error(errJson.error || "Não foi possível carregar o resumo de Capital.");
             }
+            const sumData = (await sumRes.json()) as CapitalSummarySnapshot;
+            setSummary(sumData);
+            // Atualiza o AppContext diretamente sem disparar segundo GET /api/capital/summary!
+            setCapitalSummaryDirect(sumData);
+
             if (rulesRes.ok) {
                 const rData = await rulesRes.json();
                 setBanksCatalog((rData.banks || []) as CapitalBankItem[]);
                 setRules((rData.rules || []) as CapitalRuleItem[]);
             }
-            if (withRes.ok) {
-                const wData = await withRes.json();
-                setWithdrawals((wData.withdrawals || []) as CapitalWithdrawalHistoryItem[]);
-            }
-            if (concRes.ok) {
-                const cData = await concRes.json();
-                setConciliations((cData.history || []) as ConciliationHistoryItem[]);
-            }
-            if (histRes.ok) {
-                const hData = await histRes.json();
-                setSnapshots((hData.history || []) as DailySnapshotHistoryRow[]);
-            }
         } catch (err) {
-            console.error("Erro ao carregar Capital:", err);
-            showToast("Erro ao sincronizar módulo Capital.", "error");
+            const msg = err instanceof Error ? err.message : "Erro ao sincronizar módulo Capital.";
+            setLoadError(msg);
+            showToast(msg, "error");
         } finally {
             setLoading(false);
             setSyncing(false);
         }
-    }, [showToast]);
+    }, [showToast, setCapitalSummaryDirect]);
+
+    const loadTabData = useCallback(async (tab: CapitalTab, force = false) => {
+        try {
+            if (tab === "resgates" && (force || !loadedTabsRef.current.resgates)) {
+                const res = await authFetch("/api/capital/withdrawals");
+                if (res.ok) {
+                    const data = await res.json();
+                    setWithdrawals((data.withdrawals || []) as CapitalWithdrawalHistoryItem[]);
+                    loadedTabsRef.current.resgates = true;
+                }
+            } else if (tab === "conciliacao" && (force || !loadedTabsRef.current.conciliacao)) {
+                const res = await authFetch("/api/capital/conciliate");
+                if (res.ok) {
+                    const data = await res.json();
+                    setConciliations((data.history || []) as ConciliationHistoryItem[]);
+                    loadedTabsRef.current.conciliacao = true;
+                }
+            } else if (tab === "timemachine" && (force || !loadedTabsRef.current.timemachine)) {
+                const res = await authFetch("/api/capital/history");
+                if (res.ok) {
+                    const data = await res.json();
+                    setSnapshots((data.history || []) as DailySnapshotHistoryRow[]);
+                    loadedTabsRef.current.timemachine = true;
+                }
+            }
+        } catch (err) {
+            console.error(`Erro ao carregar aba ${tab}:`, err);
+        }
+    }, []);
 
     useEffect(() => {
-        void loadAll(true);
-    }, [loadAll]);
+        void loadCore(true);
+    }, [loadCore]);
 
-    const handleMutationSuccess = async () => {
-        await Promise.all([loadAll(false), refreshCapital()]);
+    useEffect(() => {
+        void loadTabData(activeTab, false);
+    }, [activeTab, loadTabData]);
+
+    const handleMutationSuccess = useCallback(async () => {
+        await loadCore(false);
+        const refreshes: Promise<void>[] = [];
+        if (loadedTabsRef.current.resgates || activeTab === "resgates") refreshes.push(loadTabData("resgates", true));
+        if (loadedTabsRef.current.conciliacao || activeTab === "conciliacao") refreshes.push(loadTabData("conciliacao", true));
+        if (loadedTabsRef.current.timemachine || activeTab === "timemachine") refreshes.push(loadTabData("timemachine", true));
+        await Promise.all(refreshes);
+    }, [loadCore, loadTabData, activeTab]);
+
+    const handleBackfillCdi = async () => {
+        setBackfilling(true);
+        try {
+            const res = await authFetch("/api/capital/backfill-cdi", {
+                method: "POST",
+                body: JSON.stringify({}),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Falha ao sincronizar CDI histórico.");
+            showToast(
+                `CDI sincronizado do BCB: ${data.synced_days} dias úteis (${data.from} a ${data.to})!`,
+                "success"
+            );
+            await handleMutationSuccess();
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Erro ao sincronizar CDI.", "error");
+        } finally {
+            setBackfilling(false);
+        }
     };
+
+    // Verifica quais bancos realmente têm >=2 lotes do MESMO produto (para só exibir Consolidar quando fizer sentido)
+    const consolidatableBankIds = useMemo(() => {
+        const result = new Set<string>();
+        const countsByBankProduct = new Map<string, number>();
+        for (const lot of summary?.lots || []) {
+            const key = `${lot.bank_id}::${lot.product_id}`;
+            const next = (countsByBankProduct.get(key) || 0) + 1;
+            countsByBankProduct.set(key, next);
+            if (next >= 2) result.add(lot.bank_id);
+        }
+        return result;
+    }, [summary]);
 
     const handleDeleteLot = async () => {
         if (!deleteLotTarget) return;
@@ -207,6 +288,7 @@ export default function CapitalPage() {
                         {summary && (
                             <span className="badge badge-success mono">
                                 <TrendingUp size={12} /> CDI {summary.cdi_annual_rate.toFixed(2).replace(".", ",")}% a.a.
+                                {summary.weighted_cdi_pct ? ` · Carteira ${summary.weighted_cdi_pct.toFixed(1).replace(".", ",")}%` : ""}
                             </span>
                         )}
                     </div>
@@ -223,20 +305,60 @@ export default function CapitalPage() {
                     </button>
                     <button
                         type="button"
-                        onClick={() => void loadAll(false)}
+                        onClick={() => void handleBackfillCdi()}
+                        className="btn btn-secondary btn-sm"
+                        disabled={backfilling}
+                        title="Baixa toda a série oficial de CDI do Banco Central (SGS 12) desde seu primeiro aporte"
+                    >
+                        <Database size={14} className={backfilling ? "spin-anim" : ""} />
+                        {backfilling ? "Sincronizando..." : "CDI BCB"}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => void handleMutationSuccess()}
                         className="btn btn-secondary btn-icon"
                         aria-label="Sincronizar Capital"
                     >
                         <RefreshCw size={16} className={syncing ? "spin-anim" : ""} />
                     </button>
-                    <button type="button" onClick={() => setResgateOpen(true)} className="btn btn-danger-outline btn-sm">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setResgateInitialLot(null);
+                            setResgateOpen(true);
+                        }}
+                        className="btn btn-danger-outline btn-sm"
+                    >
                         <ArrowDownLeft size={15} /> Resgatar
                     </button>
                     <button type="button" onClick={() => setAporteOpen(true)} className="btn btn-primary btn-sm">
-                        <Plus size={15} /> + Aporte
+                        <Plus size={15} /> Aporte
                     </button>
                 </div>
             </header>
+
+            {loadError && (
+                <div
+                    className="card-subtle"
+                    style={{
+                        marginBottom: "1rem",
+                        background: "var(--danger-soft)",
+                        borderColor: "var(--danger-border)",
+                        color: "var(--danger)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.75rem",
+                    }}
+                >
+                    <span style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.86rem" }}>
+                        <AlertTriangle size={16} /> {loadError}
+                    </span>
+                    <button type="button" onClick={() => void loadCore(false)} className="btn btn-secondary btn-sm">
+                        Tentar novamente
+                    </button>
+                </div>
+            )}
 
             {/* Hero Patrimonial de Capital */}
             <section className="hero-card" style={{ marginBottom: "1.25rem" }}>
@@ -254,8 +376,14 @@ export default function CapitalPage() {
                             {formatBRL(summary?.total_net_balance ?? 0, { hide: hideValues })}
                         </div>
                         <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.35rem" }}>
-                            Principal ativo: <strong className="mono text-primary">{formatBRL(summary?.total_principal ?? 0, { hide: hideValues })}</strong> · Bruto:{" "}
-                            <strong className="mono">{formatBRL(summary?.total_gross_balance ?? 0, { hide: hideValues })}</strong>
+                            Principal ativo:{" "}
+                            <strong className="mono text-primary">
+                                {formatBRL(summary?.total_principal ?? 0, { hide: hideValues })}
+                            </strong>{" "}
+                            · Bruto:{" "}
+                            <strong className="mono">
+                                {formatBRL(summary?.total_gross_balance ?? 0, { hide: hideValues })}
+                            </strong>
                         </div>
                     </div>
 
@@ -267,21 +395,21 @@ export default function CapitalPage() {
                             </div>
                         </div>
                         <div className="card-subtle" style={{ background: "rgba(9,11,16,0.55)" }}>
-                            <div className="kpi-label">Lucro Acumulado</div>
+                            <div className="kpi-label">Rendimento no Mês (Líq.)</div>
                             <div className="kpi-value text-info">
+                                {formatBRL(summary?.total_monthly_yield_net ?? 0, { hide: hideValues, showSign: true })}
+                            </div>
+                        </div>
+                        <div className="card-subtle" style={{ background: "rgba(9,11,16,0.55)" }}>
+                            <div className="kpi-label">Lucro Acumulado</div>
+                            <div className="kpi-value text-success" style={{ fontSize: "1.1rem" }}>
                                 {formatBRL(summary?.total_accumulated_yield_net ?? 0, { hide: hideValues, showSign: true })}
                             </div>
                         </div>
                         <div className="card-subtle" style={{ background: "rgba(9,11,16,0.55)" }}>
-                            <div className="kpi-label">IOF Provisório</div>
+                            <div className="kpi-label">IOF + IR Provisório</div>
                             <div className="kpi-value text-warning" style={{ fontSize: "1.1rem" }}>
-                                {formatBRL(summary?.total_iof_provisioned ?? 0, { hide: hideValues })}
-                            </div>
-                        </div>
-                        <div className="card-subtle" style={{ background: "rgba(9,11,16,0.55)" }}>
-                            <div className="kpi-label">IR Provisório</div>
-                            <div className="kpi-value text-warning" style={{ fontSize: "1.1rem" }}>
-                                {formatBRL(summary?.total_ir_provisioned ?? 0, { hide: hideValues })}
+                                {formatBRL((summary?.total_iof_provisioned ?? 0) + (summary?.total_ir_provisioned ?? 0), { hide: hideValues })}
                             </div>
                         </div>
                     </div>
@@ -337,7 +465,7 @@ export default function CapitalPage() {
                                 >
                                     <Scale size={13} /> Conciliar
                                 </button>
-                                {bank.lot_count > 1 && (
+                                {consolidatableBankIds.has(bank.id) && (
                                     <button
                                         type="button"
                                         onClick={() => setConsolidateTarget(bank)}
@@ -368,7 +496,7 @@ export default function CapitalPage() {
                         onClick={() => setActiveTab("resgates")}
                         className={`tab-btn ${activeTab === "resgates" ? "tab-btn-active" : ""}`}
                     >
-                        <ArrowDownLeft size={15} /> Resgates ({withdrawals.length})
+                        <ArrowDownLeft size={15} /> Resgates{loadedTabsRef.current.resgates ? ` (${withdrawals.length})` : ""}
                     </button>
                     <button
                         type="button"
@@ -403,11 +531,19 @@ export default function CapitalPage() {
                     onSelectBank={setSelectedBankId}
                     hideValues={hideValues}
                     onRequestDeleteLot={setDeleteLotTarget}
+                    onRequestWithdrawLot={(lot) => {
+                        setResgateInitialLot(lot);
+                        setResgateOpen(true);
+                    }}
                 />
             )}
 
             {activeTab === "resgates" && (
-                <WithdrawalsTab withdrawals={withdrawals} hideValues={hideValues} />
+                <WithdrawalsTab
+                    withdrawals={withdrawals}
+                    hideValues={hideValues}
+                    onSuccessRefresh={handleMutationSuccess}
+                />
             )}
 
             {activeTab === "conciliacao" && (
@@ -422,7 +558,11 @@ export default function CapitalPage() {
             )}
 
             {activeTab === "timemachine" && (
-                <TimeMachineTab snapshots={snapshots} hideValues={hideValues} />
+                <TimeMachineTab
+                    snapshots={snapshots}
+                    currentSummary={summary}
+                    hideValues={hideValues}
+                />
             )}
 
             {activeTab === "regras" && (
@@ -430,6 +570,7 @@ export default function CapitalPage() {
                     banks={banksCatalog}
                     rules={rules}
                     onEditBank={setEditingBank}
+                    onEditRule={setEditingRule}
                     onRequestDeleteBank={setDeleteBankTarget}
                     onRequestDeleteRule={setDeleteRuleTarget}
                     onSuccessRefresh={handleMutationSuccess}
@@ -446,14 +587,26 @@ export default function CapitalPage() {
 
             <ResgateModal
                 isOpen={resgateOpen}
-                onClose={() => setResgateOpen(false)}
+                onClose={() => {
+                    setResgateOpen(false);
+                    setResgateInitialLot(null);
+                }}
                 banks={banksSummary}
+                lots={summary?.lots || []}
+                initialLot={resgateInitialLot}
+                hideValues={hideValues}
                 onSuccess={handleMutationSuccess}
             />
 
             <EditBankModal
                 bank={editingBank}
                 onClose={() => setEditingBank(null)}
+                onSuccess={handleMutationSuccess}
+            />
+
+            <EditRuleModal
+                rule={editingRule}
+                onClose={() => setEditingRule(null)}
                 onSuccess={handleMutationSuccess}
             />
 
