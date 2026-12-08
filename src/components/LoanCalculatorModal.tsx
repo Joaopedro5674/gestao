@@ -313,7 +313,14 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
     const openInForm = (item: (typeof computed)[number]) => {
         const sp = new URLSearchParams();
         sp.set("prefill", "1");
-        sp.set("type", item.sim.tipo);
+        sp.set(
+            "type",
+            item.sim.tipo === "cartao"
+                ? "cartao"
+                : item.isAntecipado
+                    ? "antecipado"
+                    : "mensal"
+        );
         if (item.sim.clienteNome.trim()) sp.set("cliente", item.sim.clienteNome.trim());
         if (item.sim.valorRaw) sp.set("valor", item.sim.valorRaw);
         if (item.sim.dataInicio) sp.set("inicio", item.sim.dataInicio);
@@ -408,12 +415,33 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
                 {/* Barra de Ação */}
                 <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}>
-                    <div style={{ display: "flex", gap: "0.5rem" }}>
-                        <button type="button" onClick={() => addSim("comum")} className="btn btn-secondary btn-sm">
-                            <Plus size={14} /> + Comum
+                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setSims((prev) => [
+                                    ...prev,
+                                    { ...createDefaultSimulation("comum"), jurosAntecipados: true, cobrancaMensal: false },
+                                ])
+                            }
+                            className="btn btn-secondary btn-sm"
+                        >
+                            <Zap size={14} /> + Antecipado
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setSims((prev) => [
+                                    ...prev,
+                                    { ...createDefaultSimulation("comum"), cobrancaMensal: true, jurosAntecipados: false },
+                                ])
+                            }
+                            className="btn btn-secondary btn-sm"
+                        >
+                            <Plus size={14} /> + Juros Mensais
                         </button>
                         <button type="button" onClick={() => addSim("cartao")} className="btn btn-secondary btn-sm">
-                            <Plus size={14} /> + Cartão NIS
+                            <CreditCard size={14} /> + Cartão NIS
                         </button>
                     </div>
 
@@ -454,13 +482,27 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                             updateSim(sim.id, {
                                                 tipo: "comum",
                                                 cobrancaMensal: false,
+                                                jurosAntecipados: true,
+                                            })
+                                        }
+                                        className={`tab-btn ${sim.tipo === "comum" && sim.jurosAntecipados ? "tab-btn-active" : ""}`}
+                                        style={{ padding: "0.35rem 0.65rem", fontSize: "0.76rem" }}
+                                    >
+                                        <Zap size={13} /> Antecipado
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            updateSim(sim.id, {
+                                                tipo: "comum",
+                                                cobrancaMensal: true,
                                                 jurosAntecipados: false,
                                             })
                                         }
-                                        className={`tab-btn ${sim.tipo === "comum" ? "tab-btn-active" : ""}`}
-                                        style={{ padding: "0.35rem 0.7rem", fontSize: "0.78rem" }}
+                                        className={`tab-btn ${sim.tipo === "comum" && !sim.jurosAntecipados ? "tab-btn-active" : ""}`}
+                                        style={{ padding: "0.35rem 0.65rem", fontSize: "0.76rem" }}
                                     >
-                                        <Banknote size={14} /> Comum
+                                        <Banknote size={13} /> Juros Mensais
                                     </button>
                                     <button
                                         type="button"
@@ -472,9 +514,9 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                             })
                                         }
                                         className={`tab-btn ${sim.tipo === "cartao" ? "tab-btn-active" : ""}`}
-                                        style={{ padding: "0.35rem 0.7rem", fontSize: "0.78rem" }}
+                                        style={{ padding: "0.35rem 0.65rem", fontSize: "0.76rem" }}
                                     >
-                                        <CreditCard size={14} /> Cartão NIS
+                                        <CreditCard size={13} /> Cartão NIS
                                     </button>
                                 </div>
 
@@ -604,35 +646,22 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                                             />
                                         </div>
                                     </div>
-                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.82rem" }}>
-                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
-                                            <input
-                                                type="checkbox"
-                                                checked={sim.jurosAntecipados}
-                                                onChange={(e) =>
-                                                    updateSim(sim.id, {
-                                                        jurosAntecipados: e.target.checked,
-                                                        cobrancaMensal: e.target.checked ? false : sim.cobrancaMensal,
-                                                    })
-                                                }
-                                            />
-                                            <Zap size={13} style={{ color: "var(--warning)" }} />
-                                            Juros Antecipados (descontar na hora)
-                                        </label>
-                                        <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
-                                            <input
-                                                type="checkbox"
-                                                checked={sim.cobrancaMensal}
-                                                onChange={(e) =>
-                                                    updateSim(sim.id, {
-                                                        cobrancaMensal: e.target.checked,
-                                                        jurosAntecipados: e.target.checked ? false : sim.jurosAntecipados,
-                                                    })
-                                                }
-                                            />
-                                            Cobrança Mensal (Modelo 2)
-                                        </label>
-                                    </div>
+                                    {!sim.jurosAntecipados && (
+                                        <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.82rem" }}>
+                                            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={sim.cobrancaMensal}
+                                                    onChange={(e) =>
+                                                        updateSim(sim.id, {
+                                                            cobrancaMensal: e.target.checked,
+                                                        })
+                                                    }
+                                                />
+                                                Gerar parcelas mensais de juros (desmarcado = paga capital + juros no final)
+                                            </label>
+                                        </div>
+                                    )}
                                 </>
                             )}
 

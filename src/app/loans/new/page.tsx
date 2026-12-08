@@ -6,7 +6,13 @@ import LoanForm, { type LoanFormPrefill } from "@/components/LoanForm";
 
 function NewLoanInner() {
     const searchParams = useSearchParams();
-    const typeParam = searchParams?.get("type") === "cartao" ? "cartao" : "comum";
+    const rawType = searchParams?.get("type");
+    const initialModality: "antecipado" | "mensal" | "cartao" =
+        rawType === "cartao"
+            ? "cartao"
+            : rawType === "antecipado"
+                ? "antecipado"
+                : "mensal";
 
     const prefill: LoanFormPrefill | undefined = searchParams?.get("prefill") === "1"
         ? {
@@ -26,7 +32,14 @@ function NewLoanInner() {
           }
         : undefined;
 
-    return <LoanForm key={`${typeParam}-${searchParams?.toString() || ""}`} mode="create" initialType={typeParam} prefill={prefill} />;
+    return (
+        <LoanForm
+            key={`${initialModality}-${searchParams?.toString() || ""}`}
+            mode="create"
+            initialModality={initialModality}
+            prefill={prefill}
+        />
+    );
 }
 
 export default function NewLoanPage() {

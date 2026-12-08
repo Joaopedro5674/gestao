@@ -171,10 +171,13 @@ export default function LoansPage() {
                         <Calculator size={15} /> Simulador
                     </button>
                     <Link href="/loans/new?type=cartao" className="btn btn-secondary btn-sm">
-                        <CreditCard size={15} /> + Cartão
+                        <CreditCard size={15} /> + Cartão NIS
                     </Link>
-                    <Link href="/loans/new" className="btn btn-primary btn-sm">
-                        <Plus size={15} /> + Comum
+                    <Link href="/loans/new?type=antecipado" className="btn btn-secondary btn-sm">
+                        <Zap size={15} /> + Antecipado
+                    </Link>
+                    <Link href="/loans/new?type=mensal" className="btn btn-primary btn-sm">
+                        <Plus size={15} /> + Juros Mensais
                     </Link>
                 </div>
             </header>

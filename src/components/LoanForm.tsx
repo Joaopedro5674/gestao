@@ -57,14 +57,23 @@ export interface LoanFormPrefill {
     observacoes?: string;
 }
 
+export type LoanModalityTab = "antecipado" | "mensal" | "cartao";
+
 interface LoanFormProps {
     mode: "create" | "edit";
     initialType?: "comum" | "cartao";
+    initialModality?: LoanModalityTab;
     loan?: Emprestimo;
     prefill?: LoanFormPrefill;
 }
 
-export default function LoanForm({ mode, initialType = "comum", loan, prefill }: LoanFormProps) {
+export default function LoanForm({
+    mode,
+    initialType = "comum",
+    initialModality,
+    loan,
+    prefill,
+}: LoanFormProps) {
     const router = useRouter();
     const {
         nisCalendar,
@@ -77,7 +86,24 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
 
     const todayStr = getTodayBRT();
 
-    const [tipo, setTipo] = useState<"comum" | "cartao">(loan?.tipo || initialType);
+    const resolvedInitialModality: LoanModalityTab = loan
+        ? loan.tipo === "cartao"
+            ? "cartao"
+            : loan.juros_antecipados
+                ? "antecipado"
+                : "mensal"
+        : prefill?.jurosAntecipados
+            ? "antecipado"
+            : initialModality
+                ? initialModality
+                : initialType === "cartao"
+                    ? "cartao"
+                    : "mensal";
+
+    const [modality, setModality] = useState<LoanModalityTab>(resolvedInitialModality);
+    const tipo: "comum" | "cartao" = modality === "cartao" ? "cartao" : "comum";
+    const jurosAntecipados = modality === "antecipado";
+
     const [clienteNome, setClienteNome] = useState(loan?.cliente_nome || prefill?.clienteNome || "");
     const [telefone, setTelefone] = useState(formatPhoneBR(loan?.telefone || prefill?.telefone || ""));
     const [valorRaw, setValorRaw] = useState(
@@ -96,10 +122,11 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
         loan ? String(loan.juros_mensal) : prefill?.taxa || "2"
     );
     const [cobrancaMensal, setCobrancaMensal] = useState(
-        loan ? Boolean(loan.cobranca_mensal) : Boolean(prefill?.cobrancaMensal && !prefill?.jurosAntecipados)
-    );
-    const [jurosAntecipados, setJurosAntecipados] = useState(
-        loan ? Boolean(loan.juros_antecipados) : Boolean(prefill?.jurosAntecipados)
+        loan
+            ? Boolean(loan.cobranca_mensal)
+            : prefill
+                ? Boolean(prefill.cobrancaMensal && !prefill.jurosAntecipados)
+                : resolvedInitialModality === "mensal"
     );
 
     // Encargos de atraso (opcionais)
@@ -234,22 +261,21 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
 
     const backHref = mode === "edit" && loan ? `/loans/${loan.id}` : "/loans";
 
-    const handleToggleMensal = () => {
+    const handleSelectModality = (next: LoanModalityTab) => {
         if (editLocks.lockModality) return;
-        setCobrancaMensal((prev) => {
-            const next = !prev;
-            if (next) setJurosAntecipados(false);
-            return next;
-        });
+        setModality(next);
+        if (next === "antecipado") {
+            setCobrancaMensal(false);
+        } else if (next === "mensal") {
+            setCobrancaMensal(true);
+        } else {
+            setCobrancaMensal(true);
+        }
     };
 
-    const handleToggleAntecipado = () => {
+    const handleToggleMensal = () => {
         if (editLocks.lockModality) return;
-        setJurosAntecipados((prev) => {
-            const next = !prev;
-            if (next) setCobrancaMensal(false);
-            return next;
-        });
+        setCobrancaMensal((prev) => !prev);
     };
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -310,13 +336,13 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                 tipo,
                 cobranca_mensal: tipo === "cartao" ? true : cobrancaMensal && !effectiveAntecipado,
                 juros_antecipados: effectiveAntecipado,
-                multa_atraso_pct: multaNum > 0 ? roundMoney(multaNum) : null,
-                juros_mora_dia_pct: moraNum > 0 ? Number(moraNum.toFixed(4)) : null,
+                multa_atraso_pct: tipo === "comum" && multaNum > 0 ? roundMoney(multaNum) : null,
+                juros_mora_dia_pct: tipo === "comum" && moraNum > 0 ? Number(moraNum.toFixed(4)) : null,
                 cartao_senha: tipo === "cartao" ? cartaoSenha.trim() || null : null,
                 cartao_valor_retirada: tipo === "cartao" ? roundMoney(retiradaNum) : null,
                 cartao_final_nis: tipo === "cartao" ? Number(finalNis) : null,
                 cartao_quantidade_meses: tipo === "cartao" ? qtdMeses : null,
-                numero_cheque: numeroCheque.trim() || null,
+                numero_cheque: tipo === "comum" ? numeroCheque.trim() || null : null,
                 observacoes: observacoes.trim() || null,
             };
 
@@ -346,10 +372,32 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                         <ArrowLeft size={15} /> Voltar
                     </Link>
                     <div className="page-eyebrow">
-                        {tipo === "cartao" ? <CreditCard size={13} /> : <Banknote size={13} />}
-                        <span>{mode === "create" ? "Novo Contrato de Crédito" : "Editar Contrato"}</span>
+                        {modality === "cartao" ? (
+                            <CreditCard size={13} />
+                        ) : modality === "antecipado" ? (
+                            <Zap size={13} />
+                        ) : (
+                            <Banknote size={13} />
+                        )}
+                        <span>
+                            {mode === "create"
+                                ? modality === "cartao"
+                                    ? "Novo Cartão (Retirada NIS)"
+                                    : modality === "antecipado"
+                                        ? "Novo Empréstimo · Juros Antecipados"
+                                        : "Novo Empréstimo · Juros Mensais"
+                                : "Editar Contrato"}
+                        </span>
                     </div>
-                    <h1>{mode === "create" ? "Registrar Empréstimo" : loan?.cliente_nome || "Editar Empréstimo"}</h1>
+                    <h1>
+                        {mode === "create"
+                            ? modality === "cartao"
+                                ? "Registrar Cartão (NIS)"
+                                : modality === "antecipado"
+                                    ? "Empréstimo com Juros Antecipados"
+                                    : "Empréstimo com Juros Mensais"
+                            : loan?.cliente_nome || "Editar Contrato"}
+                    </h1>
                 </div>
 
                 {mode === "edit" && loan && (
@@ -365,25 +413,39 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
 
             {mode === "create" && (
                 <div style={{ marginBottom: "1.25rem" }}>
-                    <div className="tabs-bar">
+                    <div className="tabs-bar" style={{ width: "100%" }}>
                         <button
                             type="button"
-                            onClick={() => setTipo("comum")}
-                            className={`tab-btn ${tipo === "comum" ? "tab-btn-active" : ""}`}
+                            onClick={() => handleSelectModality("antecipado")}
+                            className={`tab-btn ${modality === "antecipado" ? "tab-btn-active" : ""}`}
+                            style={{ flex: 1, justifyContent: "center" }}
                         >
-                            <Banknote size={15} /> Empréstimo Comum
+                            <Zap size={15} /> Juros Antecipados
                         </button>
                         <button
                             type="button"
-                            onClick={() => {
-                                setTipo("cartao");
-                                setJurosAntecipados(false);
-                            }}
-                            className={`tab-btn ${tipo === "cartao" ? "tab-btn-active" : ""}`}
+                            onClick={() => handleSelectModality("mensal")}
+                            className={`tab-btn ${modality === "mensal" ? "tab-btn-active" : ""}`}
+                            style={{ flex: 1, justifyContent: "center" }}
                         >
-                            <CreditCard size={15} /> Cartão (Retirada NIS)
+                            <Banknote size={15} /> Juros Mensais
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleSelectModality("cartao")}
+                            className={`tab-btn ${modality === "cartao" ? "tab-btn-active" : ""}`}
+                            style={{ flex: 1, justifyContent: "center" }}
+                        >
+                            <CreditCard size={15} /> Cartão (NIS)
                         </button>
                     </div>
+                    <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.45rem" }}>
+                        {modality === "antecipado"
+                            ? "Você já desconta os juros na hora da entrega; no vencimento o cliente devolve o valor contratado."
+                            : modality === "mensal"
+                                ? "O cliente paga os juros todo mês (ou no vencimento final) sobre o saldo devedor, com suporte a abatimentos."
+                                : "Retiradas mensais fixas diretamente pelo cartão conforme o calendário oficial do dígito final do NIS."}
+                    </p>
                 </div>
             )}
 
@@ -459,30 +521,44 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                         </div>
                     </div>
 
-                    <div className="grid-2">
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label htmlFor="loan-cheque" className="label">Número do Cheque (Opcional)</label>
-                            <input
-                                id="loan-cheque"
-                                type="text"
-                                placeholder="Ex: 000482"
-                                value={numeroCheque}
-                                onChange={(e) => setNumeroCheque(e.target.value)}
-                                className="input mono"
-                            />
-                        </div>
+                    {tipo === "cartao" ? (
                         <div className="form-group" style={{ marginBottom: 0 }}>
                             <label htmlFor="loan-obs" className="label">Observações</label>
                             <input
                                 id="loan-obs"
                                 type="text"
-                                placeholder="Garantia, combinação, referência..."
+                                placeholder="Banco do cartão, combinação, referência..."
                                 value={observacoes}
                                 onChange={(e) => setObservacoes(e.target.value)}
                                 className="input"
                             />
                         </div>
-                    </div>
+                    ) : (
+                        <div className="grid-2">
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="loan-cheque" className="label">Número do Cheque (Opcional)</label>
+                                <input
+                                    id="loan-cheque"
+                                    type="text"
+                                    placeholder="Ex: 000482"
+                                    value={numeroCheque}
+                                    onChange={(e) => setNumeroCheque(e.target.value)}
+                                    className="input mono"
+                                />
+                            </div>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label htmlFor="loan-obs" className="label">Observações</label>
+                                <input
+                                    id="loan-obs"
+                                    type="text"
+                                    placeholder="Garantia, combinação, referência..."
+                                    value={observacoes}
+                                    onChange={(e) => setObservacoes(e.target.value)}
+                                    className="input"
+                                />
+                            </div>
+                        </div>
+                    )}
                 </div>
 
                 {/* Bloco 2: Condições Financeiras */}
@@ -612,41 +688,25 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                                 </div>
                             </div>
 
-                            {/* Modalidade: Juros Antecipados vs Juros Mensais */}
-                            <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                            {/* Informação clara da modalidade selecionada */}
+                            {modality === "antecipado" ? (
                                 <div
                                     className="card-subtle"
                                     style={{
+                                        borderColor: "var(--warning-border)",
+                                        background: "var(--warning-soft)",
                                         display: "flex",
-                                        alignItems: "center",
-                                        justifyContent: "space-between",
-                                        gap: "1rem",
-                                        borderColor: jurosAntecipados ? "var(--warning-border)" : "var(--border-subtle)",
-                                        background: jurosAntecipados ? "var(--warning-soft)" : undefined,
-                                        opacity: editLocks.lockModality ? 0.65 : 1,
+                                        alignItems: "flex-start",
+                                        gap: "0.6rem",
                                     }}
                                 >
-                                    <div>
-                                        <div style={{ fontWeight: 700, fontSize: "0.9rem", display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                                            <Zap size={15} style={{ color: "var(--warning)" }} />
-                                            Juros Antecipados (Descontados na Hora)
-                                        </div>
-                                        <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.15rem" }}>
-                                            Ex: empresta R$ 10.000 a 2% por 30d → retém R$ 200 hoje, entrega R$ 9.800 líquidos e recebe R$ 10.000 no vencimento.
-                                        </div>
+                                    <Zap size={16} style={{ color: "var(--warning)", flexShrink: 0, marginTop: 2 }} />
+                                    <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
+                                        <strong style={{ color: "var(--text-primary)" }}>Juros Descontados na Hora:</strong> os juros dos{" "}
+                                        <span className="mono">{preview.days}</span> dias já são retidos hoje na entrega; no vencimento o cliente devolve apenas o valor contratado.
                                     </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={jurosAntecipados}
-                                        disabled={editLocks.lockModality}
-                                        onClick={handleToggleAntecipado}
-                                        className={`switch ${jurosAntecipados ? "switch-checked" : ""}`}
-                                    >
-                                        <span className="switch-thumb" />
-                                    </button>
                                 </div>
-
+                            ) : (
                                 <div
                                     className="card-subtle"
                                     style={{
@@ -659,9 +719,9 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                                     }}
                                 >
                                     <div>
-                                        <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Cobrança de Juros Mensais (Modelo 2)</div>
+                                        <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Gerar Parcelas Mensais de Juros</div>
                                         <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.15rem" }}>
-                                            Gera parcelas mensais de juros sem duplicidade no mês; capital devolvido no vencimento final (suporta abatimentos parciais).
+                                            Ativado: cliente paga os juros todo mês e devolve o capital no final. Desativado: paga capital + juros juntos no vencimento.
                                         </div>
                                     </div>
                                     <button
@@ -675,44 +735,46 @@ export default function LoanForm({ mode, initialType = "comum", loan, prefill }:
                                         <span className="switch-thumb" />
                                     </button>
                                 </div>
-                            </div>
+                            )}
                         </>
                     )}
 
-                    {/* Encargos opcionais de atraso */}
-                    <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--border-subtle)" }}>
-                        <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "0.6rem", display: "flex", alignItems: "center", gap: "0.35rem" }}>
-                            <ShieldAlert size={13} /> Encargos por Atraso (Opcional — calculado automaticamente se atrasar)
-                        </div>
-                        <div className="grid-2">
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label htmlFor="loan-multa" className="label">Multa Fixa por Atraso (%)</label>
-                                <input
-                                    id="loan-multa"
-                                    type="number"
-                                    step="0.1"
-                                    min="0"
-                                    placeholder="Ex: 2"
-                                    value={multaAtrasoPct}
-                                    onChange={(e) => setMultaAtrasoPct(e.target.value)}
-                                    className="input mono"
-                                />
+                    {/* Encargos opcionais de atraso (somente para Empréstimos Comuns — Cartão NIS não usa multa/mora) */}
+                    {tipo === "comum" && (
+                        <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--border-subtle)" }}>
+                            <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "0.6rem", display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                                <ShieldAlert size={13} /> Encargos por Atraso (Opcional — calculado automaticamente se atrasar)
                             </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label htmlFor="loan-mora" className="label">Juros de Mora (% ao dia)</label>
-                                <input
-                                    id="loan-mora"
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    placeholder="Ex: 0.33"
-                                    value={jurosMoraDiaPct}
-                                    onChange={(e) => setJurosMoraDiaPct(e.target.value)}
-                                    className="input mono"
-                                />
+                            <div className="grid-2">
+                                <div className="form-group" style={{ marginBottom: 0 }}>
+                                    <label htmlFor="loan-multa" className="label">Multa Fixa por Atraso (%)</label>
+                                    <input
+                                        id="loan-multa"
+                                        type="number"
+                                        step="0.1"
+                                        min="0"
+                                        placeholder="Ex: 2"
+                                        value={multaAtrasoPct}
+                                        onChange={(e) => setMultaAtrasoPct(e.target.value)}
+                                        className="input mono"
+                                    />
+                                </div>
+                                <div className="form-group" style={{ marginBottom: 0 }}>
+                                    <label htmlFor="loan-mora" className="label">Juros de Mora (% ao dia)</label>
+                                    <input
+                                        id="loan-mora"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="Ex: 0.33"
+                                        value={jurosMoraDiaPct}
+                                        onChange={(e) => setJurosMoraDiaPct(e.target.value)}
+                                        className="input mono"
+                                    />
+                                </div>
                             </div>
                         </div>
-                    </div>
+                    )}
                 </div>
 
                 {/* Bloco 3: Resumo Previsto ao Vivo */}
