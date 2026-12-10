@@ -51,7 +51,9 @@ export class CalendarEngine {
             `${year}-11-02`, // Finados
             `${year}-11-15`, // Proclamação da República
             `${year}-12-25`, // Natal
-            `${year}-12-31`, // Sem liquidação bancária / B3 (Res. CMN 4.880/2020)
+            // Nota: 31/12 NÃO é feriado CDI — BCB SGS 12 apura Taxa DI normalmente em 31/12
+            // (comprovado em 31/12/2024 = 0,045513% e 31/12/2025 = 0,055131%; Res. CMN 4.880/2020
+            // suspende apenas atendimento presencial nas agências, não o CDI over interbancário).
         ]);
 
         if (year >= 2024) {

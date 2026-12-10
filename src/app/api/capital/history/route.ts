@@ -14,16 +14,35 @@ export async function GET(request: Request) {
         const daysParam = Math.min(365, Math.max(7, Number(searchParams.get('days') || 90)));
         const cutoffDate = addDaysYmd(getTodayBRT(), -daysParam);
 
-        const { data: userLots, error: lotsErr } = await supabaseAdmin
-            .from('investment_lots')
-            .select('id')
-            .or(buildUserScopeOr(auth.user.id));
+        const [lotsRes, versionsRes, productsRes, banksRes] = await Promise.all([
+            supabaseAdmin
+                .from('investment_lots')
+                .select('id, product_rule_version_id')
+                .or(buildUserScopeOr(auth.user.id)),
+            supabaseAdmin.from('product_rule_versions').select('id, product_id'),
+            supabaseAdmin.from('products').select('id, bank_id'),
+            supabaseAdmin.from('banks').select('id, active'),
+        ]);
 
-        if (lotsErr) throw lotsErr;
+        if (lotsRes.error) throw lotsRes.error;
 
-        const lotIds = (userLots || []).map((l) => l.id);
+        const versionToProduct = new Map((versionsRes.data || []).map((v) => [v.id, v.product_id]));
+        const productToBank = new Map((productsRes.data || []).map((p) => [p.id, p.bank_id]));
+        const activeBankIds = new Set(
+            (banksRes.data || []).filter((b) => b.active !== false).map((b) => b.id)
+        );
+
+        // Exclui lotes de instituições arquivadas/desativadas para não poluir gráficos e snapshots
+        const lotIds = (lotsRes.data || [])
+            .filter((l) => {
+                const prodId = versionToProduct.get(l.product_rule_version_id);
+                const bankId = prodId ? productToBank.get(prodId) : null;
+                return !bankId || activeBankIds.has(bankId);
+            })
+            .map((l) => l.id);
+
         if (lotIds.length === 0) {
-            return NextResponse.json({ history: [] });
+            return NextResponse.json({ history: [] }, { headers: { 'Cache-Control': 'no-store' } });
         }
 
         // CORRIGIDO P1: consulta por janela de datas (evita truncar o último dia em .limit(400) gerando queda falsa)
@@ -51,6 +70,11 @@ export async function GET(request: Request) {
         >();
 
         for (const s of snapshots || []) {
+            const netVal = Number(s.net_balance) || 0;
+            const grossVal = Number(s.gross_balance) || 0;
+            // Descarta snapshots legados corrompidos com saldo negativo
+            if (netVal < 0 || grossVal < 0) continue;
+
             const d = String(s.snapshot_date).slice(0, 10);
             const existing = byDate.get(d) || {
                 date: d,
@@ -63,8 +87,8 @@ export async function GET(request: Request) {
                 lot_count: 0,
             };
 
-            existing.net_balance = RoundingEngine.round(existing.net_balance + (Number(s.net_balance) || 0), 2);
-            existing.gross_balance = RoundingEngine.round(existing.gross_balance + (Number(s.gross_balance) || 0), 2);
+            existing.net_balance = RoundingEngine.round(existing.net_balance + netVal, 2);
+            existing.gross_balance = RoundingEngine.round(existing.gross_balance + grossVal, 2);
             existing.net_yield_day = RoundingEngine.round(existing.net_yield_day + (Number(s.net_yield_day) || 0), 2);
             existing.iof_accumulated = RoundingEngine.round(existing.iof_accumulated + (Number(s.iof_accumulated) || 0), 2);
             existing.ir_accumulated = RoundingEngine.round(existing.ir_accumulated + (Number(s.ir_accumulated) || 0), 2);

@@ -30,7 +30,11 @@ export async function GET(request: Request) {
         cdiRateUsed = cdiInfo.rate;
 
         if (cdiInfo.source === 'BCB_SGS_12') {
-            const dailyFactor = IndexerEngine.calculateDailyFactor(cdiInfo.rate, 100, 'BUSINESS_252');
+            // Usa o dailyFactor exato publicado pelo BCB SGS 12 (evita deriva de arredondamento da taxa anualizada)
+            const dailyFactor =
+                cdiInfo.dailyFactor && cdiInfo.dailyFactor > 1
+                    ? cdiInfo.dailyFactor
+                    : IndexerEngine.calculateDailyFactor(cdiInfo.rate, 100, 'BUSINESS_252');
             const { error: rateErr } = await supabaseAdmin
                 .from('daily_rates')
                 .upsert(
@@ -132,8 +136,36 @@ export async function GET(request: Request) {
         }
 
         // 5. Gravar snapshots diários de Capital em batch upsert (reutilizando cdiInfo, sem dupla chamada BCB)
+        const scopedLotIds = ctx.rawLots.map((l) => l.id);
+        // Higieniza snapshots corrompidos legados com saldo negativo (respeitando escopo do usuário quando aplicável)
+        if (!scopedUserId) {
+            await supabaseAdmin
+                .from('daily_snapshots')
+                .delete()
+                .or('net_balance.lt.0,gross_balance.lt.0');
+        } else if (scopedLotIds.length > 0) {
+            await supabaseAdmin
+                .from('daily_snapshots')
+                .delete()
+                .in('lot_id', scopedLotIds)
+                .or('net_balance.lt.0,gross_balance.lt.0');
+        }
 
         if (ctx.summary.lots.length > 0) {
+            const activeLotIdsToday = new Set(ctx.summary.lots.map((l) => l.lot_id));
+            const scopedLotSet = new Set(scopedLotIds);
+            // Remove eventuais snapshots de hoje pertencentes a lotes encerrados/removidos no mesmo dia (escopo seguro)
+            const { data: existingTodaySnaps } = await supabaseAdmin
+                .from('daily_snapshots')
+                .select('id, lot_id')
+                .eq('snapshot_date', todayStr);
+            const staleTodayIds = (existingTodaySnaps || [])
+                .filter((s) => (!scopedUserId || scopedLotSet.has(s.lot_id)) && !activeLotIdsToday.has(s.lot_id))
+                .map((s) => s.id);
+            if (staleTodayIds.length > 0) {
+                await supabaseAdmin.from('daily_snapshots').delete().in('id', staleTodayIds);
+            }
+
             const snapshotRows = ctx.summary.lots.map((lot) => ({
                 lot_id: lot.lot_id,
                 snapshot_date: todayStr,

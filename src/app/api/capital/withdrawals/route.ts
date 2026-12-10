@@ -109,6 +109,9 @@ export async function GET(request: Request) {
     if (auth.errorResponse) return auth.errorResponse;
 
     try {
+        const { searchParams } = new URL(request.url);
+        const includeArchived = searchParams.get('include_archived') === '1';
+
         const { data: userLots, error: lotsErr } = await supabaseAdmin
             .from('investment_lots')
             .select('id, product_rule_version_id, deposit_date')
@@ -118,7 +121,7 @@ export async function GET(request: Request) {
 
         const lotIds = (userLots || []).map((l) => l.id);
         if (lotIds.length === 0) {
-            return NextResponse.json({ withdrawals: [] });
+            return NextResponse.json({ withdrawals: [] }, { headers: { 'Cache-Control': 'no-store' } });
         }
 
         const [withdrawalsRes, versionsRes, productsRes, banksRes] = await Promise.all([
@@ -130,7 +133,7 @@ export async function GET(request: Request) {
                 .limit(200),
             supabaseAdmin.from('product_rule_versions').select('id, product_id'),
             supabaseAdmin.from('products').select('id, bank_id, name'),
-            supabaseAdmin.from('banks').select('id, name, brand_color'),
+            supabaseAdmin.from('banks').select('id, name, brand_color, active'),
         ]);
 
         if (withdrawalsRes.error) throw withdrawalsRes.error;
@@ -140,22 +143,25 @@ export async function GET(request: Request) {
         const productMap = new Map((productsRes.data || []).map((p) => [p.id, p]));
         const bankMap = new Map((banksRes.data || []).map((b) => [b.id, b]));
 
-        const enriched = (withdrawalsRes.data || []).map((w) => {
-            const lot = lotMap.get(w.lot_id);
-            const ver = lot ? versionMap.get(lot.product_rule_version_id) : null;
-            const prod = ver ? productMap.get(ver.product_id) : null;
-            const bank = prod ? bankMap.get(prod.bank_id) : null;
-            return {
-                ...w,
-                bank_id: bank?.id || null,
-                bank_name: bank?.name || 'Instituição',
-                bank_color: bank?.brand_color || '#6366F1',
-                product_name: prod?.name || 'Renda Fixa',
-                deposit_date: lot?.deposit_date ? String(lot.deposit_date).slice(0, 10) : null,
-            };
-        });
+        const enriched = (withdrawalsRes.data || [])
+            .map((w) => {
+                const lot = lotMap.get(w.lot_id);
+                const ver = lot ? versionMap.get(lot.product_rule_version_id) : null;
+                const prod = ver ? productMap.get(ver.product_id) : null;
+                const bank = prod ? bankMap.get(prod.bank_id) : null;
+                return {
+                    ...w,
+                    bank_id: bank?.id || null,
+                    bank_name: bank?.name || 'Instituição',
+                    bank_color: bank?.brand_color || '#6366F1',
+                    bank_active: bank?.active !== false,
+                    product_name: prod?.name || 'Renda Fixa',
+                    deposit_date: lot?.deposit_date ? String(lot.deposit_date).slice(0, 10) : null,
+                };
+            })
+            .filter((item) => includeArchived || item.bank_active);
 
-        return NextResponse.json({ withdrawals: enriched });
+        return NextResponse.json({ withdrawals: enriched }, { headers: { 'Cache-Control': 'no-store' } });
     } catch (err) {
         console.error('Error in GET /api/capital/withdrawals:', err);
         return NextResponse.json({ error: 'Falha ao carregar histórico de resgates.' }, { status: 500 });

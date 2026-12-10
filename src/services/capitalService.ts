@@ -34,21 +34,23 @@ export interface CapitalEvaluationContext {
 /**
  * Resolve o CDI atual tentando BCB SGS 12 (com cache TTL 30m e timeout 3.5s) e fallback para daily_rates.
  */
-export async function resolveCurrentCdi(forceRefresh: boolean = false): Promise<{ rate: number; date: string; source: string }> {
+export async function resolveCurrentCdi(forceRefresh: boolean = false): Promise<{ rate: number; dailyFactor?: number; date: string; source: string }> {
     const bcb = await IndexerEngine.fetchLatestCdiFromBCB(forceRefresh);
     if (bcb) return bcb;
 
     const { data: latestDb } = await supabaseAdmin
         .from('daily_rates')
-        .select('annual_rate, reference_date')
+        .select('annual_rate, daily_factor, reference_date')
         .eq('indexer_code', 'CDI')
         .order('reference_date', { ascending: false })
         .limit(1)
         .maybeSingle();
 
     if (latestDb?.annual_rate) {
+        const dbFactor = Number(latestDb.daily_factor);
         return {
             rate: Number(latestDb.annual_rate),
+            dailyFactor: Number.isFinite(dbFactor) && dbFactor > 1 ? dbFactor : undefined,
             date: String(latestDb.reference_date).slice(0, 10),
             source: 'DB_CACHE',
         };
@@ -74,7 +76,7 @@ export async function evaluateCapitalPortfolio(params: {
     userId?: string | null;
     targetDate?: string;
     includeClosedInRaw?: boolean;
-    preloadedCdi?: { rate: number; date: string; source: string };
+    preloadedCdi?: { rate: number; dailyFactor?: number; date: string; source: string };
 }): Promise<CapitalEvaluationContext> {
     const targetDate = (params.targetDate || getTodayBRT()).slice(0, 10);
 
@@ -177,28 +179,48 @@ export async function evaluateCapitalPortfolio(params: {
         }
     }
 
-    // Auto-sincroniza série histórica oficial do BCB SGS 12 se faltarem dias úteis desde o aporte mais antigo!
+    // Auto-sincroniza série histórica oficial do BCB SGS 12 se faltarem dias úteis desde o aporte mais antigo
+    // (inclusive lacunas recentes pós-backfill inicial para garantir daily_factor exato do BCB).
     const earliestDeposit = allLots.reduce<string | null>((min, l) => {
         const d = String(l.deposit_date || '').slice(0, 10);
         if (!d || d > targetDate) return min;
         return !min || d < min ? d : min;
     }, null);
 
+    // Injeta primeiro o daily_factor oficial mais recente do BCB (evita deriva de arredondamento da taxa anualizada)
+    if (cdiInfo.source === 'BCB_SGS_12') {
+        historicalRates.set(cdiInfo.date, cdiInfo.rate);
+        if (cdiInfo.dailyFactor && cdiInfo.dailyFactor > 1) {
+            historicalDailyFactors.set(cdiInfo.date, cdiInfo.dailyFactor);
+        }
+    } else if (!historicalRates.has(cdiInfo.date)) {
+        historicalRates.set(cdiInfo.date, cdiInfo.rate);
+        if (cdiInfo.dailyFactor && cdiInfo.dailyFactor > 1) {
+            historicalDailyFactors.set(cdiInfo.date, cdiInfo.dailyFactor);
+        }
+    }
+
     if (earliestDeposit) {
         const expectedBizDays = calendarEngine.getBusinessDaysList(earliestDeposit, targetDate);
-        let coveredCount = 0;
+        const missingBizDays: string[] = [];
         for (const bd of expectedBizDays) {
-            if (historicalDailyFactors.has(bd)) coveredCount += 1;
+            if (!historicalDailyFactors.has(bd)) missingBizDays.push(bd);
         }
-        const coverageRatio = expectedBizDays.length > 0 ? coveredCount / expectedBizDays.length : 1;
-        const rangeKey = `${earliestDeposit}|${targetDate}`;
+        const coverageRatio =
+            expectedBizDays.length > 0
+                ? (expectedBizDays.length - missingBizDays.length) / expectedBizDays.length
+                : 1;
+        const needsBackfill =
+            (expectedBizDays.length >= 2 && coverageRatio < 0.85) || missingBizDays.length > 0;
+        const syncFrom = coverageRatio < 0.85 ? earliestDeposit : missingBizDays[0] || earliestDeposit;
+        const rangeKey = `${syncFrom}|${targetDate}`;
         const lastSyncAt = autoSyncedRangeCache.get(rangeKey) || 0;
 
-        if (expectedBizDays.length >= 2 && coverageRatio < 0.85 && Date.now() - lastSyncAt > AUTO_SYNC_COOLDOWN_MS) {
+        if (needsBackfill && Date.now() - lastSyncAt > AUTO_SYNC_COOLDOWN_MS) {
             autoSyncedRangeCache.set(rangeKey, Date.now());
             try {
                 const fiveYearsAgo = addDaysYmd(targetDate, -1825);
-                const syncStart = earliestDeposit < fiveYearsAgo ? fiveYearsAgo : earliestDeposit;
+                const syncStart = syncFrom < fiveYearsAgo ? fiveYearsAgo : syncFrom;
                 const series = await IndexerEngine.fetchHistoricalCdiSeriesFromBCB(syncStart, targetDate);
                 if (series.length > 0) {
                     const upsertRows = series.map((item) => {
@@ -222,9 +244,6 @@ export async function evaluateCapitalPortfolio(params: {
         }
     }
 
-    if (!historicalRates.has(cdiInfo.date)) {
-        historicalRates.set(cdiInfo.date, cdiInfo.rate);
-    }
     const sortedRateKeys = Array.from(historicalRates.keys()).sort();
 
     // Data de referência do último dia do mês anterior (para rendimento real do mês atual)
@@ -284,6 +303,7 @@ export async function evaluateCapitalPortfolio(params: {
 
         const version = versionsMap.get(lot.product_rule_version_id);
         if (!version) continue;
+        if (version.product?.bank && version.product.bank.active === false) continue;
 
         const initialPrincipal = Number(lot.initial_principal) || 0;
         const withdrawnUpToTarget = withdrawnUpToTargetMap.get(lot.id) || 0;
@@ -463,6 +483,22 @@ export async function evaluateCapitalPortfolio(params: {
         bAgg.lot_count += 1;
     }
 
+    // Soma ao Rendimento no Mês (Líq.) o lucro líquido já realizado em resgates de bancos ativos dentro do mês
+    const lotById = new Map<string, InvestmentLot>(allLots.map((l) => [l.id, l]));
+    for (const w of allWithdrawals) {
+        const wDate = String(w.withdrawal_date).slice(0, 10);
+        if (wDate < monthStartDate || wDate > targetDate) continue;
+        const parentLot = lotById.get(w.lot_id);
+        if (!parentLot) continue;
+        const parentVer = versionsMap.get(parentLot.product_rule_version_id);
+        if (parentVer?.product?.bank && parentVer.product.bank.active === false) continue;
+        const realizedNet = Math.max(
+            0,
+            (Number(w.gross_yield_realized) || 0) - (Number(w.iof_paid) || 0) - (Number(w.ir_paid) || 0)
+        );
+        totalMonthlyYieldNet += realizedNet;
+    }
+
     const summary: CapitalSummarySnapshot = {
         reference_date: targetDate,
         cdi_annual_rate: cdiInfo.rate,
@@ -533,7 +569,7 @@ export async function rolloverMaturedLot(params: {
     lotId: string;
     userId?: string | null;
     rolloverDate?: string | null;
-    preloadedCdi?: { rate: number; date: string; source: string };
+    preloadedCdi?: { rate: number; dailyFactor?: number; date: string; source: string };
     auto?: boolean;
 }): Promise<RolloverLotResult> {
     const todayStr = getTodayBRT();

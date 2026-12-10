@@ -2,6 +2,7 @@ import { DayCountConvention } from "./types";
 
 interface CachedCdi {
     rate: number;
+    dailyFactor: number;
     date: string;
     source: string;
     fetchedAt: number;
@@ -101,10 +102,11 @@ export class IndexerEngine {
     /**
      * Busca a taxa CDI anualizada oficial (BCB SGS série 12) com timeout (3.5s) e cache em memória (30 min).
      */
-    public static async fetchLatestCdiFromBCB(forceRefresh: boolean = false): Promise<{ rate: number; date: string; source: string } | null> {
+    public static async fetchLatestCdiFromBCB(forceRefresh: boolean = false): Promise<{ rate: number; dailyFactor: number; date: string; source: string } | null> {
         if (!forceRefresh && memoryCdiCache && Date.now() - memoryCdiCache.fetchedAt < BCB_CACHE_TTL_MS) {
             return {
                 rate: memoryCdiCache.rate,
+                dailyFactor: memoryCdiCache.dailyFactor,
                 date: memoryCdiCache.date,
                 source: memoryCdiCache.source,
             };
@@ -122,12 +124,14 @@ export class IndexerEngine {
             const dailyPct = parseFloat(data[0].valor);
             if (!Number.isFinite(dailyPct) || dailyPct <= 0) return null;
 
+            const dailyFactor = Number((1 + dailyPct / 100).toFixed(12));
             const annualized = (Math.pow(1 + dailyPct / 100, 252) - 1) * 100;
             const [d, m, y] = String(data[0].data).split('/');
             const isoDate = y && m && d ? `${y}-${m}-${d}` : new Date().toISOString().slice(0, 10);
 
             const result = {
                 rate: Number(annualized.toFixed(4)),
+                dailyFactor,
                 date: isoDate,
                 source: 'BCB_SGS_12',
             };
