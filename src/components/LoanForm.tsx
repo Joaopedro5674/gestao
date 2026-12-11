@@ -121,6 +121,7 @@ export default function LoanForm({
     const [taxaMensal, setTaxaMensal] = useState(
         loan ? String(loan.juros_mensal) : prefill?.taxa || "2"
     );
+    const [monthlyValueOverrideRaw, setMonthlyValueOverrideRaw] = useState<string | null>(null);
     const [cobrancaMensal, setCobrancaMensal] = useState(
         loan
             ? Boolean(loan.cobranca_mensal)
@@ -222,19 +223,31 @@ export default function LoanForm({
                   })
                 : [];
 
+        const installmentsSum =
+            installments.length > 0
+                ? roundMoney(installments.reduce((acc, inst) => acc + inst.valor_juros, 0))
+                : fin.totalInterest;
+        const totalInterest =
+            cobrancaMensal && !effectiveAntecipado && installments.length > 0
+                ? installmentsSum
+                : fin.totalInterest;
+        const totalReceive = effectiveAntecipado
+            ? fin.totalReceive
+            : roundMoney(principal + totalInterest);
+
         return {
             isCartao: false,
             isAntecipado: effectiveAntecipado,
             days: fin.days,
             dataFim,
-            totalInterest: fin.totalInterest,
-            totalReceive: fin.totalReceive,
+            totalInterest,
+            totalReceive,
             valorLiquidoEntregue: fin.valorLiquidoEntregue,
             dailyRatePct: fin.dailyRatePct,
             monthlyInterest: fin.monthlyInterest,
             rateMonthly: rateNum,
             tirMensal: rateNum,
-            isLoss: effectiveAntecipado && fin.totalInterest >= principal && principal > 0,
+            isLoss: effectiveAntecipado && totalInterest >= principal && principal > 0,
             isValidDates: fin.isValidDates,
             installments,
         };
@@ -327,7 +340,7 @@ export default function LoanForm({
                 cliente_nome: clienteNome.trim(),
                 telefone: telefone.trim() || null,
                 valor_emprestado: roundMoney(principal),
-                juros_mensal: roundMoney(preview.rateMonthly),
+                juros_mensal: Number(Math.max(0, preview.rateMonthly).toFixed(6)),
                 dias_contratados: Math.max(1, preview.days),
                 juros_total_contratado: roundMoney(Math.max(0, preview.totalInterest)),
                 data_inicio: dataInicio,
@@ -579,7 +592,10 @@ export default function LoanForm({
                                 required
                                 placeholder="10.000,00"
                                 value={valorRaw}
-                                onChange={(e) => setValorRaw(formatCurrencyInput(e.target.value))}
+                                onChange={(e) => {
+                                    setValorRaw(formatCurrencyInput(e.target.value));
+                                    setMonthlyValueOverrideRaw(null);
+                                }}
                                 className="input mono"
                             />
                         </div>
@@ -661,11 +677,14 @@ export default function LoanForm({
                                     <input
                                         id="loan-rate"
                                         type="number"
-                                        step="0.01"
+                                        step="any"
                                         min="0"
                                         required
                                         value={taxaMensal}
-                                        onChange={(e) => setTaxaMensal(e.target.value)}
+                                        onChange={(e) => {
+                                            setTaxaMensal(e.target.value);
+                                            setMonthlyValueOverrideRaw(null);
+                                        }}
                                         className="input mono"
                                     />
                                     <div style={{ fontSize: "0.73rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
@@ -687,6 +706,37 @@ export default function LoanForm({
                                     />
                                 </div>
                             </div>
+
+                            {modality === "mensal" && (
+                                <div className="form-group" style={{ marginTop: "-0.35rem" }}>
+                                    <label htmlFor="loan-monthly-brl" className="label">
+                                        Ou informar Juros Fixo por Mês (R$) — calcula a taxa exata automaticamente
+                                    </label>
+                                    <input
+                                        id="loan-monthly-brl"
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="Ex: 1.000,00"
+                                        value={
+                                            monthlyValueOverrideRaw !== null
+                                                ? monthlyValueOverrideRaw
+                                                : preview.monthlyInterest > 0
+                                                    ? formatNumberToInput(preview.monthlyInterest)
+                                                    : ""
+                                        }
+                                        onChange={(e) => {
+                                            const formatted = formatCurrencyInput(e.target.value);
+                                            setMonthlyValueOverrideRaw(formatted);
+                                            const valBrl = parseCurrencyInput(formatted);
+                                            if (principal > 0 && valBrl >= 0) {
+                                                const exactPct = Number(((valBrl / principal) * 100).toFixed(6));
+                                                setTaxaMensal(String(exactPct));
+                                            }
+                                        }}
+                                        className="input mono"
+                                    />
+                                </div>
+                            )}
 
                             {/* Informação clara da modalidade selecionada */}
                             {modality === "antecipado" ? (

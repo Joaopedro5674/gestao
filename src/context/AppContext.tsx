@@ -852,7 +852,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 const financialChanged =
                     (updates.tipo !== undefined && updates.tipo !== (existing.tipo || "comum")) ||
                     (updates.valor_emprestado !== undefined && roundMoney(Number(updates.valor_emprestado)) !== roundMoney(Number(existing.valor_emprestado))) ||
-                    (updates.juros_mensal !== undefined && roundMoney(Number(updates.juros_mensal)) !== roundMoney(Number(existing.juros_mensal))) ||
+                    (updates.juros_mensal !== undefined && Number(Number(updates.juros_mensal).toFixed(6)) !== Number(Number(existing.juros_mensal).toFixed(6))) ||
                     (updates.data_inicio !== undefined && updates.data_inicio.slice(0, 10) !== existing.data_inicio.slice(0, 10)) ||
                     (updates.data_fim !== undefined && updates.data_fim.slice(0, 10) !== existing.data_fim.slice(0, 10)) ||
                     (updates.cobranca_mensal !== undefined && Boolean(updates.cobranca_mensal) !== Boolean(existing.cobranca_mensal)) ||

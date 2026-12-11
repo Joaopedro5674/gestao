@@ -227,7 +227,8 @@ export function calcularFinanceiroComum(
     totalAmortizado: number;
 } {
     const safePrincipal = roundMoney(Math.max(0, Number(principal) || 0));
-    const safeRate = roundMoney(Math.max(0, Number(monthlyRatePct) || 0));
+    // Preserva até 6 casas decimais na taxa (% a.m.) para suportar valores mensais exatos (ex: R$ 1.000 / R$ 75.000 = 1,333333% a.m.)
+    const safeRate = Number(Math.max(0, Number(monthlyRatePct) || 0).toFixed(6));
     const cleanStart = (startDateStr || '').slice(0, 10);
     const cleanEnd = (endDateStr || '').slice(0, 10);
 
@@ -322,53 +323,83 @@ export function calcularCronogramaComumMensal(
     const cleanEnd = endDateStr.slice(0, 10);
     const [startY, startM, startD] = cleanStart.split('-').map(Number);
 
-    // 1. Constrói datas de vencimento mês a mês real até alcançar cleanEnd
+    // 1. Constrói datas de vencimento mês a mês real até alcançar cleanEnd, registrando quantos dias extras/faltantes há no ciclo final
     const dueDates: string[] = [];
+    let fullCyclesBeforeTail = 0;
+    let tailAnchorDate = cleanStart;
+    let reachedExactCycleEnd = false;
+
     for (let i = 1; i <= 120; i++) {
         const totalM = startY * 12 + (startM - 1) + i;
         const y = Math.floor(totalM / 12);
         const m = (totalM % 12) + 1;
         const candidate = getSafeDueDateStr(y, m, startD);
-        if (candidate >= cleanEnd) {
+        if (candidate === cleanEnd) {
+            dueDates.push(cleanEnd);
+            fullCyclesBeforeTail = dueDates.length;
+            reachedExactCycleEnd = true;
+            break;
+        }
+        if (candidate > cleanEnd) {
             dueDates.push(cleanEnd);
             break;
         }
         dueDates.push(candidate);
+        fullCyclesBeforeTail = dueDates.length;
+        tailAnchorDate = candidate;
     }
 
+    let unifiedShortTailDays = 0;
     if (dueDates.length === 0) {
         dueDates.push(cleanEnd);
-    } else if (dueDates[dueDates.length - 1] < cleanEnd) {
+    } else if (!reachedExactCycleEnd && dueDates[dueDates.length - 1] < cleanEnd) {
         const prev = dueDates[dueDates.length - 1];
         const gapDays = diffCalendarDays(prev, cleanEnd);
         const sameMonth = prev.slice(0, 7) === cleanEnd.slice(0, 7);
         // Unifica na última parcela se cair no mesmo mês ou se sobrar <= 7 dias (evita cobrança avulsa de R$ 16,67 no dia seguinte!)
         if (sameMonth || gapDays <= 7) {
             dueDates[dueDates.length - 1] = cleanEnd;
+            unifiedShortTailDays = gapDays;
         } else {
             dueDates.push(cleanEnd);
         }
-    } else if (dueDates.length >= 2) {
+    } else if (!reachedExactCycleEnd && dueDates.length >= 2) {
         const prev = dueDates[dueDates.length - 2];
         const last = dueDates[dueDates.length - 1];
-        if (prev.slice(0, 7) === last.slice(0, 7) || diffCalendarDays(prev, last) <= 7) {
+        const gapDays = diffCalendarDays(prev, last);
+        if (prev.slice(0, 7) === last.slice(0, 7) || gapDays <= 7) {
             dueDates.splice(dueDates.length - 2, 1);
+            unifiedShortTailDays = gapDays;
         }
     }
 
-    // 2. Distribui o totalInterest proporcionalmente (parcelas intermediárias = juros mensal padrão; última = fechamento exato)
+    // 2. Cada mês calendário cheio recebe exatamente o juros mensal contratado (sem distorção de 365 vs 360 dias);
+    // somente frações reais de mês (dias extras ou período < 1 mês) são cobradas pró-rata dia (base 30d).
+    const safePrincipal = roundMoney(Math.max(0, Number(principal) || 0));
     const installments: GeneratedInstallment[] = [];
-    let allocated = 0;
 
     for (let idx = 0; idx < dueDates.length; idx++) {
         const dueStr = dueDates[idx];
         const isLast = idx === dueDates.length - 1;
-        const valor = isLast
-            ? roundMoney(Math.max(0, calc.totalInterest - allocated))
-            : roundMoney(Math.min(calc.monthlyInterest, Math.max(0, calc.totalInterest - allocated)));
+        let valor: number;
+
+        if (!isLast) {
+            valor = calc.monthlyInterest;
+        } else if (reachedExactCycleEnd) {
+            valor = calc.monthlyInterest;
+        } else if (unifiedShortTailDays > 0) {
+            // Último ciclo cheio + sobra curta unificada (<= 7 dias ou mesmo mês)
+            const extraProRata = roundMoney(safePrincipal * (calc.dailyRatePct / 100) * unifiedShortTailDays);
+            valor = roundMoney(calc.monthlyInterest + extraProRata);
+        } else if (fullCyclesBeforeTail === dueDates.length) {
+            valor = calc.monthlyInterest;
+        } else {
+            // Ciclo final parcial (ex: 15 dias após o último vencimento mensal ou contrato menor que 1 mês)
+            const partialDays = Math.max(1, diffCalendarDays(tailAnchorDate, cleanEnd));
+            valor = roundMoney(safePrincipal * (calc.dailyRatePct / 100) * partialDays);
+        }
 
         if (valor <= 0 && !isLast) continue;
-        allocated = roundMoney(allocated + valor);
 
         installments.push({
             numero: installments.length + 1,
