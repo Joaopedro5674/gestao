@@ -820,14 +820,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
             const existing = emprestimos.find((e) => e.id === id);
 
+            const sanitizedUpdates: Partial<Emprestimo> = { ...updates };
+            if (sanitizedUpdates.juros_mensal !== undefined) {
+                sanitizedUpdates.juros_mensal = Number(Math.max(0, Number(sanitizedUpdates.juros_mensal) || 0).toFixed(6));
+            }
+            if ("multa_atraso_pct" in sanitizedUpdates) {
+                sanitizedUpdates.multa_atraso_pct = roundMoney(Math.max(0, Number(sanitizedUpdates.multa_atraso_pct || 0)));
+            }
+            if ("juros_mora_dia_pct" in sanitizedUpdates) {
+                sanitizedUpdates.juros_mora_dia_pct = Number(Math.max(0, Number(sanitizedUpdates.juros_mora_dia_pct || 0)).toFixed(4));
+            }
+
             let { error } = await supabase
                 .from("emprestimos")
-                .update(updates)
+                .update(sanitizedUpdates)
                 .eq("id", id)
                 .eq("user_id", user.id);
 
             if (error && /column .* does not exist/i.test(error.message)) {
-                const legacyUpdates = { ...updates } as Record<string, unknown>;
+                const legacyUpdates = { ...sanitizedUpdates } as Record<string, unknown>;
                 delete legacyUpdates.juros_antecipados;
                 delete legacyUpdates.multa_atraso_pct;
                 delete legacyUpdates.juros_mora_dia_pct;
