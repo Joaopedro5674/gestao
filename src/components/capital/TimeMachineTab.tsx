@@ -282,7 +282,7 @@ export default function TimeMachineTab({
                             <div key={p.months} className="card-subtle">
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                                     <span className="kpi-label">Em {p.months} meses</span>
-                                    <span className="badge badge-neutral mono">IR {p.irPct}%</span>
+                                    <span className="badge badge-neutral mono">IR {String(p.irPct).replace(".", ",")}%</span>
                                 </div>
                                 <div className="mono" style={{ fontSize: "1.18rem", fontWeight: 800, marginTop: "0.3rem" }}>
                                     {formatBRL(p.finalBalance, { hide: hideValues })}

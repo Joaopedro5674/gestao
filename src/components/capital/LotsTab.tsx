@@ -303,7 +303,7 @@ export default function LotsTab({
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="kpi-label">IR ({lot.ir_rate_pct}%)</div>
+                                        <div className="kpi-label">IR ({String(lot.ir_rate_pct).replace(".", ",")}%)</div>
                                         <div className="mono text-warning" style={{ fontWeight: 600, fontSize: "0.88rem" }}>
                                             {formatBRL(lot.ir_amount, { hide: hideValues })}
                                         </div>
