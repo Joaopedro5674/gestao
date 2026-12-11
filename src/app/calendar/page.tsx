@@ -183,11 +183,15 @@ export default function CalendarPage() {
             if (!dueDateStr.startsWith(currentYm)) continue;
 
             const summary = getLoanStatusSummary(emp, emprestimosMeses, nisCalendar, todayStr, emprestimosAmortizacoes);
-            const valorFinal = emp.status === "pago"
-                ? summary.totalContractAmount
-                : emp.cobranca_mensal || emp.juros_antecipados
-                    ? summary.principalRestante
-                    : summary.remainingAmount;
+            // Em Juros Mensais ou Antecipados, as parcelas/juros já são contabilizados separadamente (evita duplicar juros na quitação!)
+            const valorFinal =
+                emp.cobranca_mensal || emp.juros_antecipados
+                    ? emp.status === "pago"
+                        ? roundMoney(Math.max(0, Number(emp.valor_emprestado || 0) - summary.totalAmortizado))
+                        : summary.principalRestante
+                    : emp.status === "pago"
+                        ? summary.totalContractAmount
+                        : summary.remainingAmount;
 
             const status: CalendarEvent["status"] =
                 emp.status === "pago"

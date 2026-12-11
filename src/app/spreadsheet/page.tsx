@@ -47,6 +47,11 @@ export default function SpreadsheetPage() {
         return Array.from(yrs).sort((a, b) => b.localeCompare(a));
     }, [spreadsheet.availableMonths, nowBrt.year]);
 
+    const filteredAvailableMonths = useMemo(() => {
+        if (selectedYear === "ALL") return spreadsheet.availableMonths;
+        return spreadsheet.availableMonths.filter((ym) => ym.startsWith(`${selectedYear}-`));
+    }, [spreadsheet.availableMonths, selectedYear]);
+
     const filteredRentals = useMemo(() => {
         const q = normalizeSearch(rentalSearch);
         return spreadsheet.rentals.filter((r) => {
@@ -370,7 +375,18 @@ export default function SpreadsheetPage() {
 
                     {(activeTab === "rentals" || activeTab === "expenses") && (
                         <>
-                            <select value={selectedYear} onChange={(e) => setSelectedYear(e.target.value)} className="select" style={{ width: "auto", minWidth: 110 }}>
+                            <select
+                                value={selectedYear}
+                                onChange={(e) => {
+                                    const nextYear = e.target.value;
+                                    setSelectedYear(nextYear);
+                                    if (nextYear !== "ALL" && selectedMonth !== "ALL" && !selectedMonth.startsWith(`${nextYear}-`)) {
+                                        setSelectedMonth("ALL");
+                                    }
+                                }}
+                                className="select"
+                                style={{ width: "auto", minWidth: 110 }}
+                            >
                                 <option value="ALL">Todos os anos</option>
                                 {availableYears.map((yr) => (
                                     <option key={yr} value={yr}>{yr}</option>
@@ -390,12 +406,12 @@ export default function SpreadsheetPage() {
                         <>
                             <select value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="select" style={{ width: "auto", minWidth: 145 }}>
                                 <option value="ALL">Todos os meses</option>
-                                {spreadsheet.availableMonths.map((ym) => (
+                                {filteredAvailableMonths.map((ym) => (
                                     <option key={ym} value={ym}>{formatMonthYearBR(ym)}</option>
                                 ))}
                             </select>
                             <select value={rentalStatus} onChange={(e) => setRentalStatus(e.target.value)} className="select" style={{ width: "auto", minWidth: 125 }}>
-                                <option value="ALL">Todos status</option>
+                                <option value="ALL">Todos os status</option>
                                 <option value="Pago">Pago</option>
                                 <option value="Pendente">Pendente</option>
                                 <option value="Atrasado">Atrasado</option>
@@ -407,7 +423,7 @@ export default function SpreadsheetPage() {
                     {activeTab === "loans" && (
                         <>
                             <select value={loanStatus} onChange={(e) => setLoanStatus(e.target.value)} className="select" style={{ width: "auto", minWidth: 125 }}>
-                                <option value="ALL">Todos status</option>
+                                <option value="ALL">Todos os status</option>
                                 <option value="Ativo">Ativo</option>
                                 <option value="Atrasado">Atrasado</option>
                                 <option value="Recebido">Recebido</option>
@@ -471,9 +487,13 @@ export default function SpreadsheetPage() {
                         {filteredRentals.length > 0 && (
                             <tfoot>
                                 <tr style={{ fontWeight: 800, background: "rgba(255,255,255,0.03)" }}>
-                                    <td colSpan={3}>Totais ({filteredRentals.length} linhas)</td>
+                                    <td colSpan={3}>
+                                        Totais ({filteredRentals.length} {filteredRentals.length === 1 ? "linha" : "linhas"} · Aluguel Pago)
+                                    </td>
                                     <td className="num text-success">{formatBRL(rentalTotals.gross, { hide: hideValues })}</td>
-                                    <td className="num text-danger">-{formatBRL(rentalTotals.expenses, { hide: hideValues })}</td>
+                                    <td className={`num ${rentalTotals.expenses > 0 ? "text-danger" : "text-secondary"}`}>
+                                        {rentalTotals.expenses > 0 ? `-${formatBRL(rentalTotals.expenses, { hide: hideValues })}` : formatBRL(0, { hide: hideValues })}
+                                    </td>
                                     <td className={`num ${rentalTotals.net < 0 ? "text-danger" : "text-success"}`}>{formatBRL(rentalTotals.net, { hide: hideValues })}</td>
                                     <td colSpan={2} />
                                 </tr>
@@ -513,7 +533,9 @@ export default function SpreadsheetPage() {
                         {filteredExpenses.length > 0 && (
                             <tfoot>
                                 <tr style={{ fontWeight: 800, background: "rgba(255,255,255,0.03)" }}>
-                                    <td colSpan={4}>Total de Despesas ({filteredExpenses.length} lançamentos)</td>
+                                    <td colSpan={4}>
+                                        Total de Despesas ({filteredExpenses.length} {filteredExpenses.length === 1 ? "lançamento" : "lançamentos"})
+                                    </td>
                                     <td className="num text-danger">-{formatBRL(expenseTotals, { hide: hideValues })}</td>
                                 </tr>
                             </tfoot>
@@ -564,7 +586,9 @@ export default function SpreadsheetPage() {
                         {filteredLoans.length > 0 && (
                             <tfoot>
                                 <tr style={{ fontWeight: 800, background: "rgba(255,255,255,0.03)" }}>
-                                    <td colSpan={2}>Totais ({filteredLoans.length} contratos)</td>
+                                    <td colSpan={2}>
+                                        Totais ({filteredLoans.length} {filteredLoans.length === 1 ? "contrato" : "contratos"})
+                                    </td>
                                     <td className="num">{formatBRL(loanTotals.principal, { hide: hideValues })}</td>
                                     <td className="num text-accent">{formatBRL(loanTotals.amortized, { hide: hideValues })}</td>
                                     <td className="num text-success">{formatBRL(loanTotals.profit, { hide: hideValues })}</td>
@@ -616,7 +640,9 @@ export default function SpreadsheetPage() {
                         {filteredCapital.length > 0 && (
                             <tfoot>
                                 <tr style={{ fontWeight: 800, background: "rgba(255,255,255,0.03)" }}>
-                                    <td colSpan={4}>Totais ({filteredCapital.length} lotes)</td>
+                                    <td colSpan={4}>
+                                        Totais ({filteredCapital.length} {filteredCapital.length === 1 ? "lote" : "lotes"})
+                                    </td>
                                     <td className="num">{formatBRL(capitalTotals.principal, { hide: hideValues })}</td>
                                     <td className="num text-danger">{formatBRL(capitalTotals.taxes, { hide: hideValues })}</td>
                                     <td className="num">{formatBRL(capitalTotals.net, { hide: hideValues })}</td>

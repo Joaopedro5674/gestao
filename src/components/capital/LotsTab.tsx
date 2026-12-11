@@ -168,7 +168,7 @@ export default function LotsTab({
                                                         }`}
                                                         title="Próxima queda na tabela regressiva de Imposto de Renda"
                                                     >
-                                                        <TrendingDown size={11} /> IR {lot.ir_rate_pct}% → {lot.next_ir_rate_pct}% em {lot.days_until_next_ir_drop}d
+                                                        <TrendingDown size={11} /> IR {String(lot.ir_rate_pct).replace(".", ",")}% → {String(lot.next_ir_rate_pct).replace(".", ",")}% em {lot.days_until_next_ir_drop}d
                                                     </span>
                                                 )}
 
@@ -193,8 +193,8 @@ export default function LotsTab({
 
                                         <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.3rem" }}>
                                             Aporte em <span className="mono">{formatDateBR(lot.deposit_date)}</span> ·{" "}
-                                            <span className="mono">{lot.calendar_days}</span> dias corridos ·{" "}
-                                            <span className="mono">{lot.business_days}</span> dias úteis · ROI líquido:{" "}
+                                            <span className="mono">{lot.calendar_days}</span> {lot.calendar_days === 1 ? "dia corrido" : "dias corridos"} ·{" "}
+                                            <span className="mono">{lot.business_days}</span> {lot.business_days === 1 ? "dia útil" : "dias úteis"} · ROI líquido:{" "}
                                             <strong className="mono text-success">+{roiPct.toFixed(2).replace(".", ",")}%</strong>
                                             {isPartial && (
                                                 <span className="badge badge-info" style={{ marginLeft: "0.45rem" }}>

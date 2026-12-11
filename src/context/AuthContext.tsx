@@ -53,12 +53,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setLoading(false);
         });
 
+        // Guarda de segurança: impede travamento infinito em "Carregando ambiente seguro..." se o Web Lock do Supabase atrasar em reload/PWA
+        const safetyTimer = setTimeout(() => {
+            if (active && !authEventReceived) {
+                setLoading(false);
+            }
+        }, 5000);
+
         const initSession = async () => {
             try {
-                const { data: { session: initialSession } } = await supabase.auth.getSession();
+                const sessionResult = await Promise.race([
+                    supabase.auth.getSession(),
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+                ]);
                 if (!active || authEventReceived) return;
-                setSession(initialSession);
-                setUser(initialSession?.user ?? null);
+                if (sessionResult && "data" in sessionResult) {
+                    const initialSession = sessionResult.data.session;
+                    setSession(initialSession);
+                    setUser(initialSession?.user ?? null);
+                }
             } catch (err) {
                 console.error("Auth init error:", err);
             } finally {
@@ -70,6 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         return () => {
             active = false;
+            clearTimeout(safetyTimer);
             subscription.unsubscribe();
         };
     }, []);

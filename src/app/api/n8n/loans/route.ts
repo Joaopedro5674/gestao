@@ -226,8 +226,15 @@ export async function POST(request: Request) {
     const authErr = requireN8nAuth(request);
     if (authErr) return authErr;
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let body: Record<string, any>;
     try {
-        const body = await request.json();
+        body = (await request.json()) || {};
+    } catch {
+        return NextResponse.json({ error: 'JSON inválido no corpo da requisição.' }, { status: 400 });
+    }
+
+    try {
         const userId = resolveAutomationUserId(request);
 
         let targetId: string | null =

@@ -426,30 +426,27 @@ export default function LoanForm({
 
             {mode === "create" && (
                 <div style={{ marginBottom: "1.25rem" }}>
-                    <div className="tabs-bar" style={{ width: "100%" }}>
+                    <div className="modality-tabs">
                         <button
                             type="button"
                             onClick={() => handleSelectModality("antecipado")}
                             className={`tab-btn ${modality === "antecipado" ? "tab-btn-active" : ""}`}
-                            style={{ flex: 1, justifyContent: "center" }}
                         >
-                            <Zap size={15} /> Juros Antecipados
+                            <Zap size={15} style={{ flexShrink: 0 }} /> Juros Antecipados
                         </button>
                         <button
                             type="button"
                             onClick={() => handleSelectModality("mensal")}
                             className={`tab-btn ${modality === "mensal" ? "tab-btn-active" : ""}`}
-                            style={{ flex: 1, justifyContent: "center" }}
                         >
-                            <Banknote size={15} /> Juros Mensais
+                            <Banknote size={15} style={{ flexShrink: 0 }} /> Juros Mensais
                         </button>
                         <button
                             type="button"
                             onClick={() => handleSelectModality("cartao")}
                             className={`tab-btn ${modality === "cartao" ? "tab-btn-active" : ""}`}
-                            style={{ flex: 1, justifyContent: "center" }}
                         >
-                            <CreditCard size={15} /> Cartão (NIS)
+                            <CreditCard size={15} style={{ flexShrink: 0 }} /> Cartão NIS
                         </button>
                     </div>
                     <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.45rem" }}>
@@ -564,7 +561,7 @@ export default function LoanForm({
                                 <input
                                     id="loan-obs"
                                     type="text"
-                                    placeholder="Garantia, combinação, referência..."
+                                    placeholder="Garantia, referência..."
                                     value={observacoes}
                                     onChange={(e) => setObservacoes(e.target.value)}
                                     className="input"

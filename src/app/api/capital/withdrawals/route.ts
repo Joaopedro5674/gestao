@@ -419,7 +419,11 @@ export async function DELETE(request: Request) {
 
         const { error: updErr } = await supabaseAdmin
             .from('investment_lots')
-            .update({ current_balance: restoredBalance, status: restoredStatus })
+            .update({
+                current_balance: restoredBalance,
+                status: restoredStatus,
+                closed_at: restoredStatus === 'CLOSED' ? undefined : null,
+            })
             .eq('id', lot.id);
 
         if (updErr) throw updErr;

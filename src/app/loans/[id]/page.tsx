@@ -615,10 +615,10 @@ export default function LoanDetailPage() {
                     <span className="kpi-label">Saldo Restante</span>
                     <span className="kpi-value text-warning">{formatBRL(summary.remainingAmount, { hide: hideValues })}</span>
                     {!summary.isPaid && !isCartao && summary.jurosPendentes > 0 && (
-                        <span style={{ fontSize: "0.73rem", color: "var(--text-secondary)" }}>
-                            Principal {formatBRL(summary.principalRestante, { hide: hideValues })} + Juros{" "}
-                            {formatBRL(summary.jurosPendentes, { hide: hideValues })}
-                        </span>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.15rem 0.45rem", fontSize: "0.72rem", color: "var(--text-secondary)" }}>
+                            <span style={{ whiteSpace: "nowrap" }}>Principal {formatBRL(summary.principalRestante, { hide: hideValues })}</span>
+                            <span style={{ whiteSpace: "nowrap" }}>+ Juros {formatBRL(summary.jurosPendentes, { hide: hideValues })}</span>
+                        </div>
                     )}
                 </div>
             </section>
@@ -626,10 +626,12 @@ export default function LoanDetailPage() {
             {/* Barra de Progresso + Timeline */}
             <section className="card" style={{ marginBottom: "1.25rem", display: "flex", flexDirection: "column", gap: "1rem" }}>
                 <div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", marginBottom: "0.45rem" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: "0.25rem 0.75rem", fontSize: "0.82rem", marginBottom: "0.45rem" }}>
                         <span className="text-secondary">
-                            Amortização / Progresso do Contrato ({formatBRL(summary.paidAmount, { hide: hideValues })} de{" "}
-                            {formatBRL(summary.totalContractAmount, { hide: hideValues })})
+                            Progresso:{" "}
+                            <span className="mono" style={{ whiteSpace: "nowrap" }}>
+                                {formatBRL(summary.paidAmount, { hide: hideValues })} / {formatBRL(summary.totalContractAmount, { hide: hideValues })}
+                            </span>
                         </span>
                         <span className="mono text-primary" style={{ fontWeight: 700 }}>
                             {progressPct}%
@@ -657,7 +659,7 @@ export default function LoanDetailPage() {
                     <div className="card-subtle">
                         <div className="kpi-label">Vencimento Final</div>
                         <div
-                            className={`mono ${summary.isOverdue ? "text-danger" : "text-primary"}`}
+                            className={`mono ${!summary.isPaid && emp.data_fim && emp.data_fim.slice(0, 10) < todayStr ? "text-danger" : "text-primary"}`}
                             style={{ fontWeight: 700, marginTop: "0.2rem" }}
                         >
                             {formatDateBR(emp.data_fim)}

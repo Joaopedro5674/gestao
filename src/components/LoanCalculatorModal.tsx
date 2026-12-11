@@ -243,19 +243,31 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                       })
                     : [];
 
+            const installmentsSum =
+                installments.length > 0
+                    ? roundMoney(installments.reduce((acc, inst) => acc + inst.valor_juros, 0))
+                    : fin.totalInterest;
+            const profit =
+                sim.cobrancaMensal && !effectiveAntecipado && installments.length > 0
+                    ? installmentsSum
+                    : fin.totalInterest;
+            const totalReceive = effectiveAntecipado
+                ? fin.totalReceive
+                : roundMoney(principal + profit);
+
             return {
                 sim,
                 principal,
-                totalReceive: fin.totalReceive,
+                totalReceive,
                 valorLiquidoEntregue: fin.valorLiquidoEntregue,
-                profit: fin.totalInterest,
+                profit,
                 rateMonthly: rate,
                 tirMensal: rate,
                 days: fin.days,
                 dataFim: sim.dataFim,
-                isLoss: effectiveAntecipado && fin.totalInterest >= principal && principal > 0,
+                isLoss: effectiveAntecipado && profit >= principal && principal > 0,
                 isAntecipado: effectiveAntecipado,
-                valid: validStart && principal > 0 && fin.isValidDates && !(effectiveAntecipado && fin.totalInterest >= principal),
+                valid: validStart && principal > 0 && fin.isValidDates && !(effectiveAntecipado && profit >= principal),
                 installments,
             };
         });

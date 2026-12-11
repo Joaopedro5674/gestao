@@ -25,8 +25,11 @@ export const metadata: Metadata = {
     description: "Controle integrado de imóveis, empréstimos e capital em renda fixa.",
     manifest: "/manifest.json",
     icons: {
-        icon: "/icons/icon-192.png",
-        apple: "/icons/icon-192.png",
+        icon: [
+            { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+            { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+        ],
+        apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
     },
     appleWebApp: {
         capable: true,
@@ -35,6 +38,7 @@ export const metadata: Metadata = {
     },
     other: {
         "mobile-web-app-capable": "yes",
+        "apple-mobile-web-app-capable": "yes",
     },
 };
 

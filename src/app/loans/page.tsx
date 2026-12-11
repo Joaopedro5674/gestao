@@ -159,7 +159,7 @@ export default function LoansPage() {
                     </div>
                     <h1>Empréstimos</h1>
                     <p className="page-subtitle">
-                        {kpis.activeCount} ativo(s) · {kpis.paidCount} quitado(s)
+                        {kpis.activeCount} {kpis.activeCount === 1 ? "ativo" : "ativos"} · {kpis.paidCount} {kpis.paidCount === 1 ? "quitado" : "quitados"}
                     </p>
                 </div>
 
@@ -171,13 +171,13 @@ export default function LoansPage() {
                         <Calculator size={15} /> Simulador
                     </button>
                     <Link href="/loans/new?type=cartao" className="btn btn-secondary btn-sm">
-                        <CreditCard size={15} /> + Cartão NIS
+                        <CreditCard size={15} /> Cartão NIS
                     </Link>
                     <Link href="/loans/new?type=antecipado" className="btn btn-secondary btn-sm">
-                        <Zap size={15} /> + Antecipado
+                        <Zap size={15} /> Antecipado
                     </Link>
                     <Link href="/loans/new?type=mensal" className="btn btn-primary btn-sm">
-                        <Plus size={15} /> + Juros Mensais
+                        <Plus size={15} /> Juros Mensais
                     </Link>
                 </div>
             </header>
@@ -381,20 +381,12 @@ export default function LoansPage() {
                                 </div>
 
                                 {/* Valores principais */}
-                                <div
-                                    className="card-subtle"
-                                    style={{
-                                        display: "grid",
-                                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                                        gap: "0.5rem",
-                                        padding: "0.75rem",
-                                    }}
-                                >
-                                    <div>
+                                <div className="card-subtle loan-metrics-grid">
+                                    <div style={{ minWidth: 0 }}>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
                                             {isAntecipado ? "Entregue Líq." : summary.totalAmortizado > 0 ? "Saldo Principal" : "Emprestado"}
                                         </div>
-                                        <div className="mono" style={{ fontWeight: 700, fontSize: "0.94rem" }}>
+                                        <div className="mono" style={{ fontWeight: 700, fontSize: "clamp(0.86rem, 3.2vw, 0.94rem)" }}>
                                             {formatBRL(
                                                 isAntecipado
                                                     ? summary.valorLiquidoEntregue
@@ -405,22 +397,22 @@ export default function LoansPage() {
                                             )}
                                         </div>
                                     </div>
-                                    <div>
+                                    <div style={{ minWidth: 0 }}>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
                                             {isAntecipado ? "Lucro Retido" : "Lucro"}
                                         </div>
                                         <div
                                             className={`mono ${summary.profitAmount < 0 ? "text-danger" : "text-success"}`}
-                                            style={{ fontWeight: 700, fontSize: "0.94rem" }}
+                                            style={{ fontWeight: 700, fontSize: "clamp(0.86rem, 3.2vw, 0.94rem)" }}
                                         >
                                             {formatBRL(summary.profitAmount, { hide: hideValues, showSign: true })}
                                         </div>
                                     </div>
-                                    <div>
+                                    <div style={{ minWidth: 0 }}>
                                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
                                             {summary.isPaid ? "Total Recebido" : "Restante"}
                                         </div>
-                                        <div className="mono text-primary" style={{ fontWeight: 800, fontSize: "0.94rem" }}>
+                                        <div className="mono text-primary" style={{ fontWeight: 800, fontSize: "clamp(0.88rem, 3.2vw, 0.95rem)" }}>
                                             {formatBRL(summary.isPaid ? summary.totalContractAmount : summary.remainingAmount, { hide: hideValues })}
                                         </div>
                                     </div>

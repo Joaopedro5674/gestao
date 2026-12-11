@@ -270,20 +270,23 @@ export default function RulesTab({
                                     className="card-subtle"
                                     style={{ borderLeft: `3px solid ${bank.brand_color || "var(--accent)"}` }}
                                 >
-                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}>
-                                        <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
+                                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.6rem" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", minWidth: 0, flex: "1 1 160px" }}>
                                             <span
                                                 style={{
                                                     width: 10,
                                                     height: 10,
                                                     borderRadius: "50%",
+                                                    flexShrink: 0,
                                                     background: bank.brand_color || "var(--accent)",
                                                 }}
                                             />
-                                            <strong>{bank.name}</strong>
-                                            <span className="badge badge-neutral mono">{bankRules.length} produto(s)</span>
+                                            <strong style={{ wordBreak: "break-word" }}>{bank.name}</strong>
+                                            <span className="badge badge-neutral mono">
+                                                {bankRules.length} {bankRules.length === 1 ? "produto" : "produtos"}
+                                            </span>
                                         </div>
-                                        <div style={{ display: "flex", gap: "0.35rem" }}>
+                                        <div style={{ display: "flex", gap: "0.35rem", flexShrink: 0 }}>
                                             <button
                                                 type="button"
                                                 onClick={() => onEditBank(bank)}

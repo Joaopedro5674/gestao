@@ -96,11 +96,24 @@ export async function evaluateCapitalPortfolio(params: {
         supabaseAdmin.from('product_rule_versions').select('*'),
         supabaseAdmin.from('tax_rules_config').select('*'),
         supabaseAdmin.from('holidays').select('holiday_date'),
-        supabaseAdmin
-            .from('daily_rates')
-            .select('reference_date, annual_rate, daily_factor')
-            .eq('indexer_code', 'CDI')
-            .order('reference_date', { ascending: true }),
+        // Carrega daily_rates em janela segura (evita truncamento silencioso de 1.000 linhas do PostgREST em séries > 4 anos)
+        (async () => {
+            const allRows: Array<{ reference_date: string; annual_rate: number; daily_factor: number | null }> = [];
+            const PAGE = 1000;
+            for (let from = 0; from < 5000; from += PAGE) {
+                const { data, error } = await supabaseAdmin
+                    .from('daily_rates')
+                    .select('reference_date, annual_rate, daily_factor')
+                    .eq('indexer_code', 'CDI')
+                    .order('reference_date', { ascending: true })
+                    .range(from, from + PAGE - 1);
+                if (error) return { data: allRows, error };
+                if (!data || data.length === 0) break;
+                allRows.push(...(data as Array<{ reference_date: string; annual_rate: number; daily_factor: number | null }>));
+                if (data.length < PAGE) break;
+            }
+            return { data: allRows, error: null };
+        })(),
         params.userId
             ? supabaseAdmin
                 .from('investment_lots')
@@ -311,11 +324,14 @@ export async function evaluateCapitalPortfolio(params: {
         const closedAt = lot.closed_at ? String(lot.closed_at).slice(0, 10) : null;
 
         let effectivePrincipal: number;
-        if (withdrawnAllTime > 0) {
+        if (lot.status === 'CLOSED') {
+            // Checa CLOSED/closed_at ANTES de withdrawnAllTime para nunca duplicar saldo ao consolidar lote que teve resgate parcial!
+            effectivePrincipal =
+                closedAt && targetDate < closedAt
+                    ? Math.max(0, RoundingEngine.round(initialPrincipal - withdrawnUpToTarget, 2))
+                    : 0;
+        } else if (withdrawnAllTime > 0) {
             effectivePrincipal = Math.max(0, RoundingEngine.round(initialPrincipal - withdrawnUpToTarget, 2));
-        } else if (lot.status === 'CLOSED') {
-            // Respeita histórico anterior à data de fechamento/consolidação (Time Machine!)
-            effectivePrincipal = closedAt && targetDate < closedAt ? initialPrincipal : 0;
         } else {
             effectivePrincipal = Math.max(0, Number(lot.current_balance ?? initialPrincipal));
         }
@@ -408,7 +424,15 @@ export async function evaluateCapitalPortfolio(params: {
             Number(product.maturity_days) > 0
                 ? Math.floor(Number(product.maturity_days))
                 : null;
-        const maturityDate = maturityDays ? addDaysYmd(depositDate, maturityDays) : null;
+        let maturityDate = maturityDays ? addDaysYmd(depositDate, maturityDays) : null;
+        if (maturityDate) {
+            // Padrão B3/Nubank RDB: se o vencimento cair em sábado/domingo/feriado, liquida no próximo dia útil
+            let guard = 0;
+            while (!calendarEngine.isBusinessDay(maturityDate) && guard < 10) {
+                maturityDate = addDaysYmd(maturityDate, 1);
+                guard += 1;
+            }
+        }
         const daysUntilMaturity = maturityDate ? diffCalendarDays(targetDate, maturityDate) : null;
 
         evaluatedLots.push({
@@ -483,7 +507,8 @@ export async function evaluateCapitalPortfolio(params: {
         bAgg.lot_count += 1;
     }
 
-    // Soma ao Rendimento no Mês (Líq.) o lucro líquido já realizado em resgates de bancos ativos dentro do mês
+    // Soma ao Rendimento no Mês (Líq.) APENAS o delta líquido gerado DENTRO do mês nos resgates/reaplicações de bancos ativos
+    // (evita inflar o rendimento do mês com lucro acumulado de meses/anos anteriores em resgates antigos ou rollover RDB!)
     const lotById = new Map<string, InvestmentLot>(allLots.map((l) => [l.id, l]));
     for (const w of allWithdrawals) {
         const wDate = String(w.withdrawal_date).slice(0, 10);
@@ -491,17 +516,49 @@ export async function evaluateCapitalPortfolio(params: {
         const parentLot = lotById.get(w.lot_id);
         if (!parentLot) continue;
         const parentVer = versionsMap.get(parentLot.product_rule_version_id);
-        if (parentVer?.product?.bank && parentVer.product.bank.active === false) continue;
-        const realizedNet = Math.max(
+        if (!parentVer || (parentVer.product?.bank && parentVer.product.bank.active === false)) continue;
+
+        const realizedNetTotal = Math.max(
             0,
             (Number(w.gross_yield_realized) || 0) - (Number(w.iof_paid) || 0) - (Number(w.ir_paid) || 0)
         );
-        totalMonthlyYieldNet += realizedNet;
+        const parentDepositDate = String(parentLot.deposit_date).slice(0, 10);
+        if (parentDepositDate <= prevMonthEndDate && Number(w.principal_withdrawn) > 0) {
+            const prevSliceState = RuleEngine.evaluateLot(
+                parentLot,
+                parentVer,
+                prevMonthEndDate,
+                cdiInfo.rate,
+                calendarEngine,
+                {
+                    effectivePrincipal: Number(w.principal_withdrawn),
+                    historicalRates,
+                    historicalDailyFactors,
+                    sortedRateKeys,
+                }
+            );
+            totalMonthlyYieldNet += Math.max(0, RoundingEngine.round(realizedNetTotal - prevSliceState.totalNetYield, 2));
+        } else {
+            totalMonthlyYieldNet += realizedNetTotal;
+        }
+    }
+
+    // Resolve a taxa CDI vigente NA DATA ALVO (para Máquina do Tempo exibir o CDI real da data consultada)
+    let cdiRateAtTarget = cdiInfo.rate;
+    if (sortedRateKeys.length > 0) {
+        let matchKey: string | null = null;
+        for (const k of sortedRateKeys) {
+            if (k <= targetDate) matchKey = k;
+            else break;
+        }
+        if (matchKey && historicalRates.has(matchKey)) {
+            cdiRateAtTarget = historicalRates.get(matchKey)!;
+        }
     }
 
     const summary: CapitalSummarySnapshot = {
         reference_date: targetDate,
-        cdi_annual_rate: cdiInfo.rate,
+        cdi_annual_rate: cdiRateAtTarget,
         cdi_source: cdiInfo.source,
         total_principal: RoundingEngine.round(totalPrincipal, 2),
         total_gross_balance: RoundingEngine.round(totalGrossBalance, 2),

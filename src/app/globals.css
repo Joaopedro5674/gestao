@@ -129,7 +129,13 @@ body {
     background-image:
         radial-gradient(ellipse 80% 50% at 50% -15%, rgba(99, 102, 241, 0.11), transparent 65%),
         radial-gradient(ellipse 60% 40% at 100% 0%, rgba(52, 211, 153, 0.05), transparent 55%);
-    padding-top: env(safe-area-inset-top);
+    padding-top: 0;
+}
+
+@media (min-width: 1024px) {
+    body {
+        padding-top: env(safe-area-inset-top);
+    }
 }
 
 button,
@@ -387,10 +393,42 @@ p {
 .kpi-value {
     font-family: var(--font-mono), monospace;
     font-variant-numeric: tabular-nums;
-    font-size: clamp(1.15rem, 2vw, 1.45rem);
+    font-size: clamp(0.98rem, 3.6vw, 1.45rem);
     font-weight: 700;
     color: var(--text-primary);
     letter-spacing: -0.03em;
+    overflow-wrap: anywhere;
+}
+
+.loan-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+    padding: 0.75rem;
+}
+
+.loan-metrics-grid > :last-child {
+    grid-column: 1 / -1;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+@media (min-width: 480px) {
+    .loan-metrics-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .loan-metrics-grid > :last-child {
+        grid-column: auto;
+        padding-top: 0;
+        border-top: none;
+        display: block;
+    }
 }
 
 .kpi-meta {
@@ -708,12 +746,19 @@ p {
 
 .tabs-bar {
     display: inline-flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: 0.3rem;
     padding: 0.3rem;
     background: var(--bg-surface-subtle);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
+}
+
+.tabs-bar::-webkit-scrollbar {
+    display: none;
 }
 
 .tab-btn {
@@ -726,7 +771,29 @@ p {
     font-weight: 600;
     color: var(--text-secondary);
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.18s ease;
+}
+
+.modality-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.3rem;
+    padding: 0.3rem;
+    width: 100%;
+    background: var(--bg-surface-subtle);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+}
+
+.modality-tabs .tab-btn {
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.2;
+    padding: 0.55rem 0.5rem;
+    font-size: clamp(0.74rem, 2.7vw, 0.84rem);
 }
 
 .tab-btn:hover {
@@ -971,13 +1038,20 @@ p {
     pointer-events: none;
 }
 
-@media (min-width: 960px) {
+/* Breakpoint unificado de navegação (1024px) — elimina zona morta 960–1023px e sobreposição de toast no BottomNav */
+@media (min-width: 1024px) {
     .toast-stack {
         bottom: 1.5rem;
         right: 1.5rem;
         left: auto;
     }
     .hide-desktop {
+        display: none !important;
+    }
+}
+
+@media (max-width: 1023px) {
+    .hide-below-desktop {
         display: none !important;
     }
 }
@@ -1001,8 +1075,15 @@ textarea:focus-visible {
     }
 }
 
-@media (max-width: 640px) {
+/* Par complementar sem lacuna para tabela desktop vs cards mobile (768px) */
+@media (max-width: 767px) {
     .hide-mobile {
+        display: none !important;
+    }
+}
+
+@media (min-width: 768px) {
+    .show-mobile-only {
         display: none !important;
     }
 }

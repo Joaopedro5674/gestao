@@ -151,20 +151,21 @@ export async function GET(request: Request) {
                 .or('net_balance.lt.0,gross_balance.lt.0');
         }
 
+        const activeLotIdsToday = new Set(ctx.summary.lots.map((l) => l.lot_id));
+        const scopedLotSet = new Set(scopedLotIds);
+        // Remove eventuais snapshots de hoje pertencentes a lotes encerrados/removidos (inclusive se 0 lotes restarem ativos!)
+        const { data: existingTodaySnaps } = await supabaseAdmin
+            .from('daily_snapshots')
+            .select('id, lot_id')
+            .eq('snapshot_date', todayStr);
+        const staleTodayIds = (existingTodaySnaps || [])
+            .filter((s) => (!scopedUserId || scopedLotSet.has(s.lot_id)) && !activeLotIdsToday.has(s.lot_id))
+            .map((s) => s.id);
+        if (staleTodayIds.length > 0) {
+            await supabaseAdmin.from('daily_snapshots').delete().in('id', staleTodayIds);
+        }
+
         if (ctx.summary.lots.length > 0) {
-            const activeLotIdsToday = new Set(ctx.summary.lots.map((l) => l.lot_id));
-            const scopedLotSet = new Set(scopedLotIds);
-            // Remove eventuais snapshots de hoje pertencentes a lotes encerrados/removidos no mesmo dia (escopo seguro)
-            const { data: existingTodaySnaps } = await supabaseAdmin
-                .from('daily_snapshots')
-                .select('id, lot_id')
-                .eq('snapshot_date', todayStr);
-            const staleTodayIds = (existingTodaySnaps || [])
-                .filter((s) => (!scopedUserId || scopedLotSet.has(s.lot_id)) && !activeLotIdsToday.has(s.lot_id))
-                .map((s) => s.id);
-            if (staleTodayIds.length > 0) {
-                await supabaseAdmin.from('daily_snapshots').delete().in('id', staleTodayIds);
-            }
 
             const snapshotRows = ctx.summary.lots.map((lot) => ({
                 lot_id: lot.lot_id,

@@ -1,4 +1,5 @@
 import { DayCountConvention } from "./types";
+import { getTodayBRT } from "@/utils/dateBrt";
 
 interface CachedCdi {
     rate: number;
@@ -127,7 +128,7 @@ export class IndexerEngine {
             const dailyFactor = Number((1 + dailyPct / 100).toFixed(12));
             const annualized = (Math.pow(1 + dailyPct / 100, 252) - 1) * 100;
             const [d, m, y] = String(data[0].data).split('/');
-            const isoDate = y && m && d ? `${y}-${m}-${d}` : new Date().toISOString().slice(0, 10);
+            const isoDate = y && m && d ? `${y}-${m}-${d}` : getTodayBRT();
 
             const result = {
                 rate: Number(annualized.toFixed(4)),

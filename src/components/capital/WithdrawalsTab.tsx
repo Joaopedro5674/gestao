@@ -11,12 +11,14 @@ import type { CapitalWithdrawalHistoryItem } from "./types";
 
 interface WithdrawalsTabProps {
     withdrawals: CapitalWithdrawalHistoryItem[];
+    loading?: boolean;
     hideValues: boolean;
     onSuccessRefresh: () => Promise<void>;
 }
 
 export default function WithdrawalsTab({
     withdrawals,
+    loading = false,
     hideValues,
     onSuccessRefresh,
 }: WithdrawalsTabProps) {
@@ -59,6 +61,19 @@ export default function WithdrawalsTab({
         setUndoTarget(null);
         await onSuccessRefresh();
     };
+
+    if (loading) {
+        return (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                <div className="grid-3">
+                    <div className="skeleton" style={{ height: 84 }} />
+                    <div className="skeleton" style={{ height: 84 }} />
+                    <div className="skeleton" style={{ height: 84 }} />
+                </div>
+                <div className="skeleton" style={{ height: 180 }} />
+            </div>
+        );
+    }
 
     if (withdrawals.length === 0) {
         return (
@@ -164,7 +179,7 @@ export default function WithdrawalsTab({
             </div>
 
             {/* Mobile Cards */}
-            <div className="hide-desktop" style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+            <div className="show-mobile-only" style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
                 {visible.map((w) => (
                     <article key={w.id} className="card-subtle" style={{ borderLeft: `3px solid ${w.bank_color || "var(--accent)"}` }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>

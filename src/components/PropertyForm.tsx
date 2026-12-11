@@ -151,8 +151,8 @@ export default function PropertyForm({ mode, property }: PropertyFormProps) {
         setDeleting(true);
         try {
             const idToDelete = property.id;
-            router.replace("/properties");
             await deletarImovel(idToDelete);
+            router.replace("/properties");
         } catch {
             setDeleting(false);
         }

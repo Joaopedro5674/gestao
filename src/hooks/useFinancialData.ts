@@ -152,19 +152,23 @@ export function useFinancialData(selectedYm?: string) {
             else if (status === "pendente" && ym === targetYm) pendingRentalsCount += 1;
         }
 
-        for (const im of activeProps) {
-            if (paidOrTrackedCurrentIds.has(im.id)) continue;
-            if (im.data_inicio_contrato && im.data_inicio_contrato.slice(0, 7) > targetYm) continue;
-            const { status } = getRentPaymentStatus(undefined, im.dia_pagamento, targetYm, todayStr);
-            if (status === "atrasado") overdueRentalsCount += 1;
-            else if (status === "pendente") pendingRentalsCount += 1;
+        // Gera status sintético apenas para o mês atual ou futuro (evita contar "atrasados fantasmas" em meses antigos sem registro)
+        const currentYmNow = todayStr.slice(0, 7);
+        if (targetYm >= currentYmNow) {
+            for (const im of activeProps) {
+                if (paidOrTrackedCurrentIds.has(im.id)) continue;
+                if (im.data_inicio_contrato && im.data_inicio_contrato.slice(0, 7) > targetYm) continue;
+                const { status } = getRentPaymentStatus(undefined, im.dia_pagamento, targetYm, todayStr);
+                if (status === "atrasado") overdueRentalsCount += 1;
+                else if (status === "pendente") pendingRentalsCount += 1;
+            }
         }
 
         // 2. Empréstimos — Lucro REAL de juros em targetYm
-        // CORRIGIDO P0: Cartão NIS conta apenas a fração proporcional de LUCRO (nunca principal como lucro!)
+        // CORRIGIDO P0: Cartão NIS conta apenas a fração proporcional de LUCRO e ignora parcelas auto_quitado=true (perdoadas)!
         let monthlyInstallmentsProfit = 0;
         for (const m of emprestimosMeses) {
-            if (!m.pago) continue;
+            if (!m.pago || m.auto_quitado) continue;
             const ym = m.pago_em ? toBRTYearMonth(m.pago_em) : m.mes_referencia.slice(0, 7);
             if (ym !== targetYm) continue;
             const emp = emprestimosMap.get(m.emprestimo_id);

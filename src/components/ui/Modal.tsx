@@ -36,7 +36,15 @@ export default function Modal({
     );
     const titleId = useId();
     const dialogRef = useRef<HTMLDivElement | null>(null);
+    const onCloseRef = useRef(onClose);
+    const disableCloseRef = useRef(disableBackdropClose);
 
+    useEffect(() => {
+        onCloseRef.current = onClose;
+        disableCloseRef.current = disableBackdropClose;
+    }, [onClose, disableBackdropClose]);
+
+    // Isolado em [isOpen] para NUNCA roubar o foco durante digitação quando o pai passa onClose inline
     useEffect(() => {
         if (!isOpen) return;
 
@@ -46,17 +54,19 @@ export default function Modal({
             document.body.style.overflow = "hidden";
         }
 
-        // Move foco inicial para dentro do modal para acessibilidade
+        // Move foco inicial para dentro do modal apenas na abertura
         const focusTimer = setTimeout(() => {
-            const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(
-                'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
-            );
-            firstFocusable?.focus();
+            if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+                const firstFocusable = dialogRef.current.querySelector<HTMLElement>(
+                    'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                );
+                firstFocusable?.focus();
+            }
         }, 20);
 
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && !disableBackdropClose) {
-                onClose();
+            if (e.key === "Escape" && !disableCloseRef.current) {
+                onCloseRef.current();
                 return;
             }
             // Focus trap simples dentro do diálogo
@@ -87,7 +97,7 @@ export default function Modal({
             window.removeEventListener("keydown", handleKeyDown);
             previouslyFocused?.focus?.();
         };
-    }, [isOpen, onClose, disableBackdropClose]);
+    }, [isOpen]);
 
     if (!isOpen || !mounted) return null;
 

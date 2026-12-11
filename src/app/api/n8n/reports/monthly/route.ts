@@ -46,11 +46,14 @@ async function computeMonthMetrics(
     preloadedCdi: { rate: number; date: string; source: string }
 ): Promise<MonthlyMetrics> {
     const bounds = getBRTMonthBoundsISO(targetYm);
+    const todayStr = getNowBRT().dateStr;
+    // Evita projetar o Capital no futuro quando consultado para o mês em andamento
+    const capitalEvalDate = bounds.endDate > todayStr ? todayStr : bounds.endDate;
 
-    let propsQuery = supabaseAdmin.from('imoveis').select('id, valor_aluguel').eq('ativo', true);
+    let propsQuery = supabaseAdmin.from('imoveis').select('id, valor_aluguel, dia_pagamento').eq('ativo', true);
     let rentQuery = supabaseAdmin
         .from('imoveis_pagamentos')
-        .select('imovel_id, status, valor, imovel:imoveis(valor_aluguel)')
+        .select('imovel_id, status, valor, imovel:imoveis(valor_aluguel, dia_pagamento)')
         .eq('mes_referencia', targetYm);
     let expQuery = supabaseAdmin
         .from('imoveis_gastos')
@@ -59,11 +62,12 @@ async function computeMonthMetrics(
         .lte('mes_ref', bounds.endDate);
     let monthlyLoansQuery = supabaseAdmin
         .from('emprestimo_meses')
-        .select('valor_juros, pago_em, mes_referencia, emprestimo:emprestimos(tipo, valor_emprestado, cartao_valor_retirada, cartao_quantidade_meses, juros_total_contratado)')
-        .eq('pago', true);
+        .select('valor_juros, pago_em, mes_referencia, auto_quitado, emprestimo:emprestimos(tipo, valor_emprestado, cartao_valor_retirada, cartao_quantidade_meses, juros_total_contratado)')
+        .eq('pago', true)
+        .or(`and(pago_em.gte.${bounds.startIso},pago_em.lte.${bounds.endIso}),and(pago_em.is.null,mes_referencia.eq.${targetYm})`);
     let paidLoansQuery = supabaseAdmin
         .from('emprestimos')
-        .select('valor_emprestado, juros_total_contratado, cobranca_mensal, juros_antecipados, tipo, data_pagamento')
+        .select('id, valor_emprestado, juros_total_contratado, cobranca_mensal, juros_antecipados, tipo, data_pagamento')
         .eq('status', 'pago')
         .gte('data_pagamento', bounds.startIso)
         .lte('data_pagamento', bounds.endIso);
@@ -75,7 +79,7 @@ async function computeMonthMetrics(
         .lte('data_inicio', bounds.endDate);
     let amortsQuery = supabaseAdmin
         .from('emprestimo_amortizacoes')
-        .select('valor_amortizado')
+        .select('emprestimo_id, valor_amortizado')
         .gte('data_amortizacao', bounds.startDate)
         .lte('data_amortizacao', bounds.endDate);
 
@@ -97,7 +101,7 @@ async function computeMonthMetrics(
         paidLoansQuery,
         upfrontLoansQuery,
         amortsQuery,
-        evaluateCapitalPortfolio({ userId, targetDate: bounds.endDate, preloadedCdi }),
+        evaluateCapitalPortfolio({ userId, targetDate: capitalEvalDate, preloadedCdi }),
     ]);
 
     if (propsRes.error) throw propsRes.error;
@@ -109,7 +113,15 @@ async function computeMonthMetrics(
     const activeProps = propsRes.data || [];
     const rentRows = rentRes.data || [];
     const paidRentRows = rentRows.filter((r) => r.status === 'pago');
-    const unpaidRentRows = rentRows.filter((r) => r.status !== 'pago');
+    const [refY, refM] = targetYm.split('-').map(Number);
+    // Conta como inadimplente apenas aluguel não pago cujo vencimento já passou (evita alarmar no dia 1 antes do dia de pagamento)
+    const unpaidRentRows = rentRows.filter((r) => {
+        if (r.status === 'pago') return false;
+        const im = Array.isArray(r.imovel) ? r.imovel[0] : r.imovel;
+        const dueDay = Math.min(28, Math.max(1, Number(im?.dia_pagamento || 10)));
+        const dueStr = `${refY}-${String(refM).padStart(2, '0')}-${String(dueDay).padStart(2, '0')}`;
+        return dueStr < todayStr;
+    });
 
     const receitaAlugueis = roundMoney(
         paidRentRows.reduce((acc, row: { valor?: number | null; imovel?: { valor_aluguel?: number } | { valor_aluguel?: number }[] | null }) => {
@@ -130,10 +142,12 @@ async function computeMonthMetrics(
     gastosCasas = roundMoney(gastosCasas);
     const lucroCasas = roundMoney(receitaAlugueis - gastosCasas);
 
-    // CORRIGIDO P0: separa lucro real vs retorno de principal nas parcelas de Cartão NIS!
+    // CORRIGIDO P0: separa lucro real vs retorno de principal nas parcelas de Cartão NIS
+    // e ignora parcelas futuras marcadas auto_quitado=true (perdoadas em quitação antecipada)!
     let jurosMensais = 0;
     let capitalRetornadoCartao = 0;
     for (const row of monthlyRes.data || []) {
+        if ((row as { auto_quitado?: boolean | null }).auto_quitado) continue;
         const ym = row.pago_em ? toBRTYearMonth(row.pago_em) : String(row.mes_referencia).slice(0, 7);
         if (ym !== targetYm) continue;
         const emp = Array.isArray(row.emprestimo) ? row.emprestimo[0] : row.emprestimo;
@@ -161,12 +175,29 @@ async function computeMonthMetrics(
         ? 0
         : roundMoney((amortsRes.data || []).reduce((acc, a) => acc + (Number(a.valor_amortizado) || 0), 0));
 
+    // Evita dupla contagem de capital_retornado: desconta amortizações anteriores já abatidas dos contratos quitados
+    const paidLoansList = paidLoansRes.data || [];
+    const paidLoanIds = paidLoansList.filter((l) => l.tipo !== 'cartao' && l.id).map((l) => l.id as string);
+    const totalAmortByPaidLoan = new Map<string, number>();
+    if (paidLoanIds.length > 0) {
+        const { data: priorAmorts } = await supabaseAdmin
+            .from('emprestimo_amortizacoes')
+            .select('emprestimo_id, valor_amortizado')
+            .in('emprestimo_id', paidLoanIds);
+        for (const a of priorAmorts || []) {
+            totalAmortByPaidLoan.set(
+                a.emprestimo_id,
+                (totalAmortByPaidLoan.get(a.emprestimo_id) || 0) + (Number(a.valor_amortizado) || 0)
+            );
+        }
+    }
+
     let jurosQuitadosUnicos = 0;
     let capitalRetornadoQuitacoes = 0;
-    const paidLoansList = paidLoansRes.data || [];
     for (const loan of paidLoansList) {
         if (loan.tipo !== 'cartao') {
-            capitalRetornadoQuitacoes += Number(loan.valor_emprestado) || 0;
+            const alreadyAmortized = loan.id ? totalAmortByPaidLoan.get(loan.id) || 0 : 0;
+            capitalRetornadoQuitacoes += Math.max(0, roundMoney((Number(loan.valor_emprestado) || 0) - alreadyAmortized));
             if (!loan.cobranca_mensal && !loan.juros_antecipados) {
                 jurosQuitadosUnicos += Number(loan.juros_total_contratado) || 0;
             }

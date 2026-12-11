@@ -319,7 +319,7 @@ export default function CapitalPage() {
                     <button
                         type="button"
                         onClick={toggleHideValues}
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon hide-below-desktop"
                         aria-label={hideValues ? "Mostrar valores" : "Ocultar valores"}
                     >
                         {hideValues ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -337,7 +337,7 @@ export default function CapitalPage() {
                     <button
                         type="button"
                         onClick={() => void handleMutationSuccess()}
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon hide-below-desktop"
                         aria-label="Sincronizar Capital"
                     >
                         <RefreshCw size={16} className={syncing ? "spin-anim" : ""} />
@@ -396,15 +396,19 @@ export default function CapitalPage() {
                         <div className="mono" style={{ fontSize: "clamp(1.85rem, 3.5vw, 2.55rem)", fontWeight: 800, marginTop: "0.25rem" }}>
                             {formatBRL(summary?.total_net_balance ?? 0, { hide: hideValues })}
                         </div>
-                        <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.35rem" }}>
-                            Principal ativo:{" "}
-                            <strong className="mono text-primary">
-                                {formatBRL(summary?.total_principal ?? 0, { hide: hideValues })}
-                            </strong>{" "}
-                            · Bruto:{" "}
-                            <strong className="mono">
-                                {formatBRL(summary?.total_gross_balance ?? 0, { hide: hideValues })}
-                            </strong>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem 0.65rem", fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "0.35rem" }}>
+                            <span style={{ whiteSpace: "nowrap" }}>
+                                Principal ativo:{" "}
+                                <strong className="mono text-primary">
+                                    {formatBRL(summary?.total_principal ?? 0, { hide: hideValues })}
+                                </strong>
+                            </span>
+                            <span style={{ whiteSpace: "nowrap" }}>
+                                Bruto:{" "}
+                                <strong className="mono">
+                                    {formatBRL(summary?.total_gross_balance ?? 0, { hide: hideValues })}
+                                </strong>
+                            </span>
                         </div>
                     </div>
 
@@ -462,7 +466,9 @@ export default function CapitalPage() {
                                 >
                                     {bank.name}
                                 </button>
-                                <span className="badge badge-neutral mono">{bank.lot_count} lote(s)</span>
+                                <span className="badge badge-neutral mono">
+                                    {bank.lot_count} {bank.lot_count === 1 ? "lote" : "lotes"}
+                                </span>
                             </div>
 
                             <div>
@@ -563,6 +569,7 @@ export default function CapitalPage() {
             {activeTab === "resgates" && (
                 <WithdrawalsTab
                     withdrawals={withdrawals}
+                    loading={!loadedTabsRef.current.resgates}
                     hideValues={hideValues}
                     onSuccessRefresh={handleMutationSuccess}
                 />

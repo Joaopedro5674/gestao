@@ -584,7 +584,7 @@ export default function DashboardPage() {
                     <button
                         type="button"
                         onClick={toggleHideValues}
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon hide-below-desktop"
                         aria-label={hideValues ? "Mostrar valores" : "Ocultar valores"}
                         title={hideValues ? "Mostrar valores (Shift+H)" : "Ocultar valores (Shift+H)"}
                     >
@@ -604,7 +604,7 @@ export default function DashboardPage() {
                     <button
                         type="button"
                         onClick={() => void refreshData()}
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon hide-below-desktop"
                         aria-label="Sincronizar"
                         title="Atualizar tudo"
                     >
@@ -668,7 +668,8 @@ export default function DashboardPage() {
                                 </span>
                             )}
                             <span className="badge badge-neutral">
-                                {dashboard.activePropertiesCount} imóveis · {dashboard.activeLoansCount} empréstimos
+                                {dashboard.activePropertiesCount} {dashboard.activePropertiesCount === 1 ? "imóvel" : "imóveis"} ·{" "}
+                                {dashboard.activeLoansCount} {dashboard.activeLoansCount === 1 ? "empréstimo" : "empréstimos"}
                             </span>
                         </div>
                     </div>
@@ -682,12 +683,12 @@ export default function DashboardPage() {
                     >
                         <div
                             className="card-subtle"
-                            style={{ background: "rgba(9, 11, 16, 0.55)", borderColor: "var(--border-default)" }}
+                            style={{ background: "rgba(9, 11, 16, 0.55)", borderColor: "var(--border-default)", minWidth: 0 }}
                         >
                             <div className="kpi-label">Lucro Operacional ({formatMonthYearBR(selectedYm).split(" ")[0]})</div>
                             <div
                                 className={`kpi-value ${dashboard.operationalNetProfit < 0 ? "text-danger" : "text-success"}`}
-                                style={{ marginTop: "0.25rem" }}
+                                style={{ marginTop: "0.25rem", fontSize: "clamp(0.95rem, 3.4vw, 1.38rem)" }}
                             >
                                 {formatBRL(dashboard.operationalNetProfit, { hide: hideValues, showSign: true })}
                             </div>
@@ -698,7 +699,7 @@ export default function DashboardPage() {
 
                         <div
                             className="card-subtle"
-                            style={{ background: "rgba(9, 11, 16, 0.55)", borderColor: "var(--border-default)" }}
+                            style={{ background: "rgba(9, 11, 16, 0.55)", borderColor: "var(--border-default)", minWidth: 0 }}
                         >
                             <div className="kpi-label">Alertas Vencidos</div>
                             <div
@@ -726,7 +727,7 @@ export default function DashboardPage() {
                             <div>
                                 <h3 style={{ fontSize: "0.98rem" }}>Imóveis</h3>
                                 <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                                    {dashboard.activePropertiesCount} contratos ativos
+                                    {dashboard.activePropertiesCount} {dashboard.activePropertiesCount === 1 ? "contrato ativo" : "contratos ativos"}
                                 </span>
                             </div>
                         </div>
@@ -760,9 +761,13 @@ export default function DashboardPage() {
                             Gastos: <span className="mono text-danger">{formatBRL(dashboard.rentalExpenses, { hide: hideValues })}</span>
                         </span>
                         {dashboard.overdueRentalsCount > 0 ? (
-                            <span className="badge badge-danger">{dashboard.overdueRentalsCount} atrasado(s)</span>
+                            <span className="badge badge-danger">
+                                {dashboard.overdueRentalsCount} {dashboard.overdueRentalsCount === 1 ? "atrasado" : "atrasados"}
+                            </span>
                         ) : dashboard.pendingRentalsCount > 0 ? (
-                            <span className="badge badge-warning">{dashboard.pendingRentalsCount} pendente(s)</span>
+                            <span className="badge badge-warning">
+                                {dashboard.pendingRentalsCount} {dashboard.pendingRentalsCount === 1 ? "pendente" : "pendentes"}
+                            </span>
                         ) : (
                             <span className="badge badge-success">Em dia</span>
                         )}
@@ -778,7 +783,7 @@ export default function DashboardPage() {
                             <div>
                                 <h3 style={{ fontSize: "0.98rem" }}>Empréstimos</h3>
                                 <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                                    {dashboard.activeLoansCount} contratos ativos
+                                    {dashboard.activeLoansCount} {dashboard.activeLoansCount === 1 ? "contrato ativo" : "contratos ativos"}
                                 </span>
                             </div>
                         </div>
@@ -804,7 +809,9 @@ export default function DashboardPage() {
                             A receber: <span className="mono text-success">{formatBRL(dashboard.activeLoansTotalRemaining, { hide: hideValues })}</span>
                         </span>
                         {dashboard.overdueLoansCount > 0 ? (
-                            <span className="badge badge-danger">{dashboard.overdueLoansCount} vencido(s)</span>
+                            <span className="badge badge-danger">
+                                {dashboard.overdueLoansCount} {dashboard.overdueLoansCount === 1 ? "vencido" : "vencidos"}
+                            </span>
                         ) : (
                             <span className="badge badge-success">Em dia</span>
                         )}
@@ -821,7 +828,7 @@ export default function DashboardPage() {
                                 <h3 style={{ fontSize: "0.98rem" }}>Capital & CDI</h3>
                                 <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
                                     {capitalSummary
-                                        ? `${capitalSummary.lots.length} lote(s) · ${capitalSummary.weighted_cdi_pct ?? 100}% CDI`
+                                        ? `${capitalSummary.lots.length} ${capitalSummary.lots.length === 1 ? "lote" : "lotes"} · ${Number(capitalSummary.weighted_cdi_pct ?? 100).toFixed(1).replace(".", ",")}% CDI`
                                         : "Core Banking"}
                                 </span>
                             </div>
@@ -972,19 +979,19 @@ export default function DashboardPage() {
                                             borderColor: borderCol,
                                         }}
                                     >
-                                        <Link href={alert.href} style={{ minWidth: 0, flex: 1 }}>
+                                        <Link href={alert.href} style={{ minWidth: 0, flex: "1 1 220px" }}>
                                             <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                                                 <span className={`badge ${badgeClass}`}>{alert.category}</span>
-                                                <span style={{ fontWeight: 600, fontSize: "0.9rem", color: "var(--text-primary)" }}>
+                                                <span style={{ fontWeight: 600, fontSize: "0.9rem", color: "var(--text-primary)", wordBreak: "break-word" }}>
                                                     {alert.title}
                                                 </span>
                                             </div>
-                                            <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.25rem" }}>
+                                            <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: "0.25rem", wordBreak: "break-word" }}>
                                                 {alert.subtitle}
                                             </div>
                                         </Link>
 
-                                        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                                        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "0.45rem", flexWrap: "wrap", marginLeft: "auto" }}>
                                             {alert.amount !== undefined && (
                                                 <span className="mono" style={{ fontWeight: 700, fontSize: "0.92rem", marginRight: "0.2rem" }}>
                                                     {formatBRL(alert.amount, { hide: hideValues })}

@@ -20,6 +20,7 @@ import Modal from "./ui/Modal";
 import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { formatBRL, normalizeSearch } from "@/utils/formatters";
+import { formatDateBR } from "@/utils/dateBrt";
 
 interface CommandPaletteProps {
     isOpen: boolean;
@@ -76,7 +77,7 @@ function CommandPaletteInner({ onClose }: { onClose: () => void }) {
             isOpen
             onClose={onClose}
             title="Busca Rápida & Comandos"
-            subtitle="Atalhos: Ctrl+K para buscar · Shift+H para ocultar/mostrar valores"
+            subtitle="Encontre clientes, imóveis, lotes ou ações rápidas"
             size="md"
         >
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
@@ -94,7 +95,7 @@ function CommandPaletteInner({ onClose }: { onClose: () => void }) {
                     <input
                         type="text"
                         className="input"
-                        placeholder="Buscar cliente, imóvel, banco, página..."
+                        placeholder="Buscar cliente, imóvel, banco..."
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         style={{ paddingLeft: "2.5rem" }}
@@ -238,7 +239,7 @@ function CommandPaletteInner({ onClose }: { onClose: () => void }) {
                                             {l.bank_name} — {l.product_name}
                                         </div>
                                         <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                                            {l.cdi_multiplier_pct}% CDI · Aporte {l.deposit_date}
+                                            {String(l.cdi_multiplier_pct).replace(".", ",")}% CDI · Aporte {formatDateBR(l.deposit_date)}
                                         </div>
                                     </div>
                                     <span className="num text-accent" style={{ fontWeight: 700, fontSize: "0.84rem" }}>
