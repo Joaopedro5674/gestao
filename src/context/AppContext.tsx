@@ -731,7 +731,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 user_id: user.id,
                 cliente_nome: emprestimo.cliente_nome.trim(),
                 valor_emprestado: roundMoney(Number(emprestimo.valor_emprestado)),
-                juros_mensal: roundMoney(Number(emprestimo.juros_mensal)),
+                juros_mensal: Number(Math.max(0, Number(emprestimo.juros_mensal) || 0).toFixed(6)),
                 dias_contratados: Math.max(1, Math.floor(Number(emprestimo.dias_contratados) || 30)),
                 juros_total_contratado: roundMoney(Number(emprestimo.juros_total_contratado)),
                 data_inicio: emprestimo.data_inicio,

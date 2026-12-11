@@ -351,7 +351,7 @@ export default function LoanDetailPage() {
                 cliente_nome: emp.cliente_nome,
                 telefone: emp.telefone ?? null,
                 valor_emprestado: roundMoney(val),
-                juros_mensal: roundMoney(rate),
+                juros_mensal: Number(Math.max(0, Number(rate) || 0).toFixed(6)),
                 dias_contratados: Math.max(1, renewPreview.days),
                 juros_total_contratado: roundMoney(Math.max(0, renewPreview.totalInterest)),
                 data_inicio: renewInicio,

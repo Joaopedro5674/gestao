@@ -288,7 +288,7 @@ function LoanCalculatorContent({ onClose }: { onClose: () => void }) {
                 cliente_nome: nome,
                 telefone: item.sim.telefone.trim() || null,
                 valor_emprestado: roundMoney(item.principal),
-                juros_mensal: roundMoney(item.rateMonthly),
+                juros_mensal: Number(Math.max(0, Number(item.rateMonthly) || 0).toFixed(6)),
                 dias_contratados: Math.max(1, item.days),
                 juros_total_contratado: roundMoney(Math.max(0, item.profit)),
                 data_inicio: item.sim.dataInicio,
