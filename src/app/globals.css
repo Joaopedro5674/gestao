@@ -119,6 +119,8 @@ body {
     overflow-x: clip;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -1053,6 +1055,17 @@ p {
 @media (max-width: 1023px) {
     .hide-below-desktop {
         display: none !important;
+    }
+
+    /* Impede zoom automático do iOS Safari / PWA ao focar qualquer campo de formulário (exige >= 16px) */
+    input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+    select,
+    textarea,
+    .input,
+    .select,
+    .textarea,
+    .search-input {
+        font-size: 16px !important;
     }
 }
 
